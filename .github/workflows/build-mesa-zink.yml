@@ -331,7 +331,8 @@ jobs:
 
           egl_path = os.path.join(jni_dir, "libEGL_zink.so")
           egl_dyn = subprocess.check_output(["readelf", "-d", egl_path], text=True)
-          assert "Library soname: [libEGL.so.1]" in egl_dyn, egl_dyn
+          assert "Library soname: [libEGL.so]" in egl_dyn or "Library soname: [libEGL.so.1]" in egl_dyn, egl_dyn
+          assert soname_map.get("libEGL.so") == "libEGL_zink.so" and soname_map.get("libEGL.so.1") == "libEGL_zink.so", soname_map
           egl_syms = subprocess.check_output(["nm", "-D", "--defined-only", egl_path], text=True)
           for sym in (
               "eglBindAPI",

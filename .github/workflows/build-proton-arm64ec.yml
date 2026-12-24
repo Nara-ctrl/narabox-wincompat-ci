@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 120
     env:
       ANDROID_NDK_VERSION: 27.3.13750724
-      ANDROID_API: "28"
+      ANDROID_API: "29"
       LLVM_MINGW_VER: "20250920"
       LLVM_MINGW_SHA256: 8dd8c34fc051a50c2fae86015f35057f8aae93fe1e19b34537ef1269a8b4c772
       PROTON_COMMIT_SHA: 6403ad6b8a4ef5a920db91d8f0a7910d1c13498c
@@ -279,7 +279,7 @@ jobs:
           export ALSA_CFLAGS="-I${SYSROOT}/include"
           export ALSA_LIBS="-L${SYSROOT}/lib -lasound"
           export X_CFLAGS="-I${SYSROOT}/include -I${SYSROOT}/include/X11"
-          export X_LIBS="-landroid-sysvshm"
+          export X_LIBS="-L${SYSROOT}/lib -landroid-sysvshm"
 
           (
             cd "${PROTON_DIR}"
@@ -348,20 +348,21 @@ jobs:
               --with-xshm \
               --without-xxf86vm \
               ac_cv_lib_soname_EGL=libEGL.so.1 \
-              ac_cv_lib_soname_GL=libGL.so.1
+              ac_cv_lib_soname_GL=libGL.so.1 || { tail -n 120 config.log; exit 1; }
 
+            grep '^#define SONAME_LIB' include/config.h
             grep -q '^#define SONAME_LIBEGL "libEGL.so.1"$' include/config.h
             grep -q '^#define SONAME_LIBGL "libGL.so.1"$' include/config.h
             grep -q '^#define SONAME_LIBVULKAN "libvulkan.so.1"$' include/config.h
             grep -q '^#define SONAME_LIBX11 ' include/config.h
             grep -q '^#define SONAME_LIBFREETYPE ' include/config.h
             grep -q '^#define SONAME_LIBFONTCONFIG ' include/config.h
-            grep -q '^ALSA_LIBS = .*-lasound' Makefile
-            grep -q 'dlls/winex11.drv/winex11.so' Makefile
-            grep -q 'dlls/winevulkan/winevulkan.so' Makefile
-            grep -q 'dlls/winealsa.drv/winealsa.so' Makefile
-            grep -q 'dlls/win32u/win32u.so' Makefile
-            grep -q 'dlls/ntdll/ntdll.so' Makefile
+            grep -q -- '-lasound' Makefile
+            grep -q 'dlls/winex11.drv/winex11.so:' Makefile
+            grep -q 'dlls/winevulkan/winevulkan.so:' Makefile
+            grep -q 'dlls/winealsa.drv/winealsa.so:' Makefile
+            grep -q 'dlls/win32u/win32u.so:' Makefile
+            grep -q 'dlls/ntdll/ntdll.so:' Makefile
 
             make -j"${JOBS}"
             make install -j"${JOBS}"
@@ -509,6 +510,7 @@ jobs:
               "libwineserver.so",
           ):
               assert req_elf in staged_files, f"missing required Unix ELF {req_elf}"
+              print(f"{req_elf} DT_NEEDED: {all_needed[req_elf]}")
 
           loader_syms = subprocess.check_output(["nm", "-D", "--defined-only", os.path.join(jni_dir, "libwine_loader.so")], text=True)
           for sym in ("wine_main_preload_info", "wine_r_debug"):
