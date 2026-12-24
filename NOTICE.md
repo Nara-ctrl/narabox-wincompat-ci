@@ -44,10 +44,20 @@ All upstream components are built cleanly from pinned open-source revisions (40-
 | DXVK | `https://github.com/doitsujin/dxvk` | `v3.1.1` | `b1a1c99ab52b687cf950d62c88bc2fa316b41663` | Zlib |
 | llvm-mingw (Build Toolchain Only) | `https://github.com/mstorsjo/llvm-mingw` | `20260922` | `bb7bb7654b33d5aa8712acb837c963b2e0c56352560c76105270a3268c665c21` | ISC / Apache-2.0 WITH LLVM-exception |
 
+## Pinned Upstream Components (Wave 2)
+
+| Component | Upstream Repository / Source | Pinned Version / Tag | Exact 40-char Commit SHA or Tarball SHA-256 | License |
+| :--- | :--- | :--- | :--- | :--- |
+| Mesa (EGL + Zink Desktop GL 4.6) | `https://archive.mesa3d.org/mesa-26.2.4.tar.xz` (`https://gitlab.freedesktop.org/mesa/mesa`) | `mesa-26.2.4` | Tarball SHA-256 `bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9`, Git commit `96cb43121031992b85767f9c1be8f3f48e22b1d2` | MIT / X11 |
+| GameNative Proton-Wine (ARM64EC) | `https://github.com/GameNative/proton-wine` | `proton-11.0-3-20261222` | `6403ad6b8a4ef5a920db91d8f0a7910d1c13498c` | LGPL-2.1-or-later |
+| ntsync-android (Userspace NTSync) | `https://github.com/GameNative/ntsync-android` | `v0.2.0` | `56447e0e837c226c46035c493acabe189ceea0c7` | LGPL-3.0-only |
+| bylaws llvm-mingw (Build Toolchain Only) | `https://github.com/bylaws/llvm-mingw/releases/download/20250920/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64.tar.xz` | `20250920` | `8dd8c34fc051a50c2fae86015f35057f8aae93fe1e19b34537ef1269a8b4c772` | ISC / Apache-2.0 WITH LLVM-exception |
+| Unicode ICU 68 PE DLLs (via Valve Proton) | `https://github.com/ValveSoftware/Proton` (`icu/`) | `68.2` | Commit `4e21446d57c7db2c092aa6198720b6e6e264eeee`, `x86_64` SHA-256 `5fc3a5cf3af42d96f11c59db3033401ebd9488a2807175dd1931c873ca9a3387`, `x86` SHA-256 `baca946cfcd542ef6db86193660dfd65040673ce293ee46ad9442fdd3286b640` | ICU License / Unicode-DFS-2016 |
+
 ## Linux Kernel UAPI Note
 
 Arm Mali `mali_kbase` kernel UAPI headers vendored inside `zenithblue-oss/panvk-kbase-android` remain licensed under `GPL-2.0 WITH Linux-syscall-note`. Under the Linux-syscall-note exception, userspace programs invoking kernel ioctls through those headers are not derived works of the Linux kernel.
 
-## LGPL-2.1 Corresponding Source Notice
+## LGPL Corresponding Source Notice
 
-For all LGPL-2.1-or-later components (`alsa-lib` and `pcm_aaudio.c`), complete corresponding source code is available at the exact upstream repositories, revisions, and checksums listed above.
+For all LGPL-2.1-or-later components (`alsa-lib`, `pcm_aaudio.c`, and `GameNative/proton-wine`) and LGPL-3.0-only components (`ntsync-android`), complete corresponding source code is available at the exact upstream repositories, revisions, and checksums listed above.

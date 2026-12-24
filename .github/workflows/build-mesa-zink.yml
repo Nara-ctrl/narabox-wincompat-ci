@@ -1,0 +1,395 @@
+name: Build Mesa 26.2.4 EGL and Zink Android ARM64 Driver
+
+on:
+  workflow_dispatch:
+    inputs:
+      syslibs_run_id:
+        description: Optional run ID of build-bionic-syslibs.yml to consume
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-mesa-zink:
+    name: Build Mesa 26.2.4 EGL and Zink ARM64 Bionic Runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ANDROID_NDK_VERSION: 29.0.14206865
+      ANDROID_API: "29"
+      MESA_VER: 26.2.4
+      MESA_SHA256: bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleanup:"
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/.ghcup
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ -d "${ANDROID_SDK_DIR}/ndk" ]; then
+            sudo find "${ANDROID_SDK_DIR}/ndk" -mindepth 1 -maxdepth 1 ! -name "${ANDROID_NDK_VERSION}" -exec rm -rf {} +
+          fi
+          sudo rm -rf "${ANDROID_SDK_DIR}/system-images" "${ANDROID_SDK_DIR}/add-ons" "${ANDROID_SDK_DIR}/extras" "${ANDROID_SDK_DIR}/ndk-bundle"
+          sudo chown -R "$(id -u):$(id -g)" "${ANDROID_SDK_DIR}"
+          echo "Disk usage after cleanup:"
+          df -h
+
+      - name: Install host build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            git \
+            curl \
+            ca-certificates \
+            meson-1.7 \
+            ninja-build \
+            pkg-config \
+            python3 \
+            python3-mako \
+            python3-yaml \
+            python3-packaging \
+            flex \
+            bison \
+            glslang-tools \
+            zstd \
+            xz-utils \
+            binutils \
+            file
+          meson --version
+          command -v gh
+
+      - name: Ensure pinned Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${ANDROID_SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "${SDKMANAGER}"
+          (set +o pipefail; yes | "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" --licenses > /dev/null) || true
+          "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" "ndk;${ANDROID_NDK_VERSION}"
+          NDK_DIR="${ANDROID_SDK_DIR}/ndk/${ANDROID_NDK_VERSION}"
+          NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDK_SYSROOT="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          test -x "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang"
+          test -d "${NDK_SYSROOT}/usr/include"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
+          echo "NDK_BIN=${NDK_BIN}" >> "${GITHUB_ENV}"
+          echo "NDK_SYSROOT=${NDK_SYSROOT}" >> "${GITHUB_ENV}"
+
+      - name: Download and verify Wave 1 Bionic dev sysroot
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYSLIBS_RUN_ID: ${{ inputs.syslibs_run_id }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${SYSLIBS_RUN_ID:-}"
+          if [ -n "${RUN_ID}" ]; then
+            if [[ ! "${RUN_ID}" =~ ^[0-9]+$ ]]; then
+              echo "ERROR: syslibs_run_id must be numeric" >&2
+              exit 1
+            fi
+          else
+            RUN_ID="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build-bionic-syslibs.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')"
+          fi
+          if [ -z "${RUN_ID}" ] || [ "${RUN_ID}" = "null" ]; then
+            echo "ERROR: No successful build-bionic-syslibs.yml run found on main" >&2
+            exit 1
+          fi
+          echo "Consuming Wave 1 bionic-syslibs-arm64 from run ID ${RUN_ID}"
+          mkdir -p work/wave1 work/sysroot work/wave1-jni work/src work/build work/install work/stage-jni work/stubinc/cutils artifacts
+          gh run download "${RUN_ID}" -R "${GITHUB_REPOSITORY}" -n bionic-syslibs-arm64 -D work/wave1
+          (
+            cd work/wave1
+            sha256sum -c SHA256SUMS-syslibs.txt
+          )
+          zstd -dc work/wave1/bionic-sysroot-dev-arm64.tar.zst | tar -C work/sysroot -xf -
+          zstd -dc work/wave1/bionic-syslibs-jni-arm64.tar.zst | tar -C work/wave1-jni -xf -
+          test -f work/wave1-jni/soname-map.json
+          test -f work/sysroot/lib/libxcb.so
+          test -f work/sysroot/lib/libdrm.so
+          test -f work/sysroot/lib/libexpat.so
+          test -f work/sysroot/lib/libandroid-sysvshm.so
+          rm -f work/wave1/bionic-sysroot-dev-arm64.tar.zst work/wave1/bionic-syslibs-jni-arm64.tar.zst
+          rm -rf work/wave1-jni/jniLibs work/wave1-jni/configs
+          echo "SYSROOT=${GITHUB_WORKSPACE}/work/sysroot" >> "${GITHUB_ENV}"
+          echo "WAVE1_SONAME_MAP=${GITHUB_WORKSPACE}/work/wave1-jni/soname-map.json" >> "${GITHUB_ENV}"
+
+      - name: Fetch, verify, and patch Mesa 26.2.4 sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAR="mesa-${MESA_VER}.tar.xz"
+          curl -fSL -o "work/src/${TAR}" "https://archive.mesa3d.org/${TAR}"
+          echo "${MESA_SHA256}  work/src/${TAR}" | sha256sum -c -
+          tar -C work/src -xJf "work/src/${TAR}"
+          rm -f "work/src/${TAR}"
+          MESA_DIR="${GITHUB_WORKSPACE}/work/src/mesa-${MESA_VER}"
+          test -f "${MESA_DIR}/src/egl/main/eglcurrent.h"
+          git -C "${MESA_DIR}" init -q
+          git -C "${MESA_DIR}" apply --unidiff-zero --check "${GITHUB_WORKSPACE}/patches/mesa-zink-egl-desktop-gl-android.patch"
+          git -C "${MESA_DIR}" apply --unidiff-zero "${GITHUB_WORKSPACE}/patches/mesa-zink-egl-desktop-gl-android.patch"
+          grep -q '^#if HAVE_OPENGL$' "${MESA_DIR}/src/egl/main/eglcurrent.h"
+          ! grep -q 'HAVE_OPENGL && !DETECT_OS_ANDROID' "${MESA_DIR}/src/egl/main/eglcurrent.h"
+
+      - name: Configure and build Mesa 26.2.4 EGL and Zink
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
+          export PKG_CONFIG_PATH=""
+
+          cat > work/stubinc/cutils/native_handle.h <<'EOF'
+          #ifndef NARABOX_CUTILS_NATIVE_HANDLE_H
+          #define NARABOX_CUTILS_NATIVE_HANDLE_H
+          typedef struct native_handle {
+              int version;
+              int numFds;
+              int numInts;
+              int data[0];
+          } native_handle_t;
+          typedef const native_handle_t *buffer_handle_t;
+          #endif
+          EOF
+
+          cat > work/meson-zink-arm64.ini <<EOF
+          [binaries]
+          c = '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang'
+          cpp = '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++'
+          ar = '${NDK_BIN}/llvm-ar'
+          strip = '${NDK_BIN}/llvm-strip'
+          pkg-config = 'pkg-config'
+
+          [built-in options]
+          c_args = ['-I${GITHUB_WORKSPACE}/work/stubinc', '-idirafter', '${SYSROOT}/include', '-DANDROID_API_LEVEL=${ANDROID_API}', '-Dshmget=libandroid_shmget', '-Dshmat=libandroid_shmat', '-Dshmdt=libandroid_shmdt', '-Dshmctl=libandroid_shmctl']
+          cpp_args = ['-I${GITHUB_WORKSPACE}/work/stubinc', '-idirafter', '${SYSROOT}/include', '-DANDROID_API_LEVEL=${ANDROID_API}', '-Dshmget=libandroid_shmget', '-Dshmat=libandroid_shmat', '-Dshmdt=libandroid_shmdt', '-Dshmctl=libandroid_shmctl']
+          c_link_args = ['-L${SYSROOT}/lib', '-Wl,-rpath-link,${SYSROOT}/lib', '-Wl,-z,max-page-size=16384', '-llog', '-lsync', '-landroid-sysvshm']
+          cpp_link_args = ['-L${SYSROOT}/lib', '-Wl,-rpath-link,${SYSROOT}/lib', '-static-libstdc++', '-Wl,-z,max-page-size=16384', '-llog', '-lsync', '-landroid-sysvshm']
+
+          [properties]
+          pkg_config_libdir = ['${SYSROOT}/lib/pkgconfig', '${SYSROOT}/share/pkgconfig']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8-a'
+          endian = 'little'
+          EOF
+
+          meson setup work/build/mesa-zink "work/src/mesa-${MESA_VER}" \
+            --cross-file work/meson-zink-arm64.ini \
+            --wrap-mode=nodownload \
+            --buildtype=release \
+            --strip \
+            -Dgallium-drivers=zink \
+            -Dvulkan-drivers= \
+            -Dplatforms=x11 \
+            -Dandroid-libbacktrace=disabled \
+            -Degl=enabled \
+            -Dgles1=enabled \
+            -Dgles2=enabled \
+            -Dopengl=true \
+            -Dglx=disabled \
+            -Dgbm=disabled \
+            -Dllvm=disabled \
+            -Dglvnd=disabled \
+            -Dlibunwind=disabled \
+            -Dzstd=disabled \
+            -Dvalgrind=disabled \
+            -Dlmsensors=disabled \
+            -Dxlib-lease=disabled \
+            -Dgallium-va=disabled \
+            -Dgallium-rusticl=false \
+            -Dbuild-tests=false \
+            -Dtools= \
+            -Dprefix=/mesa-zink \
+            -Dlibdir=lib \
+            -Ddri-drivers-path=/mesa-zink/lib/dri
+
+          grep -q -- '-DHAVE_OPENGL=1' work/build/mesa-zink/build.ninja
+          ninja -C work/build/mesa-zink -j"${JOBS}"
+          DESTDIR="${GITHUB_WORKSPACE}/work/install" ninja -C work/build/mesa-zink install
+          find work/install/mesa-zink/lib -maxdepth 3 -ls
+
+      - name: Stage flattened jniLibs, emit soname-map-zink.json, and verify ELFs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - \
+            "${GITHUB_WORKSPACE}/work/install/mesa-zink/lib" \
+            "${GITHUB_WORKSPACE}/work/stage-jni" \
+            "${NDK_BIN}/llvm-strip" \
+            "${WAVE1_SONAME_MAP}" \
+            "${MESA_VER}" <<'PY'
+          import json
+          import os
+          import re
+          import shutil
+          import struct
+          import subprocess
+          import sys
+
+          inst_lib, stage_jni, strip_bin, wave1_map_path, mesa_ver = sys.argv[1:6]
+          jni_dir = os.path.join(stage_jni, "jniLibs", "arm64-v8a")
+          os.makedirs(jni_dir, exist_ok=True)
+
+          with open(wave1_map_path, "r", encoding="utf-8") as f:
+              wave1_sonames = set(json.load(f).keys())
+
+          android_system_libs = {
+              "libc.so",
+              "libdl.so",
+              "libm.so",
+              "libz.so",
+              "liblog.so",
+              "libaaudio.so",
+              "libnativewindow.so",
+              "libsync.so",
+              "libandroid.so",
+          }
+
+          gallium_name = f"libgallium-{mesa_ver}.so"
+          zink_dri_candidates = ("dri/zink_dri.so", "dri/libdril_dri.so")
+          zink_dri_rel = None
+          for cand in zink_dri_candidates:
+              if os.path.exists(os.path.join(inst_lib, cand)):
+                  zink_dri_rel = cand
+                  break
+          assert zink_dri_rel is not None, f"missing zink DRI driver in {inst_lib}/dri"
+
+          lib_specs = [
+              ("libEGL.so", "libEGL_zink.so", ["libEGL.so.1", "libEGL.so"]),
+              ("libGLESv2.so", "libGLESv2_zink.so", ["libGLESv2.so.2", "libGLESv2.so"]),
+              ("libGLESv1_CM.so", "libGLESv1_CM_zink.so", ["libGLESv1_CM.so.1", "libGLESv1_CM.so"]),
+              (gallium_name, "libgallium_zink.so", [gallium_name]),
+              (zink_dri_rel, "libzink_dri.so", ["dri/zink_dri.so", "zink_dri.so"]),
+          ]
+
+          expected_realpaths = set()
+          soname_map = {}
+          all_needed = {}
+
+          for rel_src, jni_name, aliases in lib_specs:
+              assert jni_name.startswith("lib") and jni_name.endswith(".so"), jni_name
+              src_path = os.path.realpath(os.path.join(inst_lib, rel_src))
+              assert os.path.isfile(src_path), f"missing built library {rel_src} ({src_path})"
+              expected_realpaths.add(src_path)
+              dst_path = os.path.join(jni_dir, jni_name)
+              shutil.copy2(src_path, dst_path)
+              subprocess.check_call([strip_bin, dst_path])
+
+              data = open(dst_path, "rb").read()
+              assert data[:4] == b"\x7fELF" and data[4] == 2 and data[5] == 1, jni_name
+              e_type, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<HHIQQQIHHH", data, 16)
+              assert e_type == 3 and e_machine == 183, f"{jni_name}: e_type={e_type} e_machine={e_machine}"
+              loads = 0
+              for i in range(e_phnum):
+                  p_type, _, _, _, _, _, _, p_align = struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
+                  if p_type == 1:
+                      loads += 1
+                      assert p_align >= 0x4000, f"{jni_name} PT_LOAD align {hex(p_align)} < 0x4000"
+              assert loads > 0, jni_name
+
+              dyn = subprocess.check_output(["readelf", "-d", dst_path], text=True)
+              needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn)
+              for bad in ("libc.so.6", "ld-linux", "libc++_shared.so"):
+                  assert not any(bad in n for n in needed), f"{jni_name} forbidden dep {needed}"
+              all_needed[jni_name] = needed
+
+              soname_m = re.search(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", dyn)
+              if soname_m:
+                  soname_map[soname_m.group(1)] = jni_name
+              for alias in aliases:
+                  soname_map[alias] = jni_name
+
+          for root, _, files in os.walk(inst_lib):
+              for fn in files:
+                  if ".so" in fn:
+                      rp = os.path.realpath(os.path.join(root, fn))
+                      assert rp in expected_realpaths, f"unexpected unstaged shared library: {os.path.join(root, fn)} -> {rp}"
+
+          allowed = android_system_libs | wave1_sonames | set(soname_map.keys())
+          for jni_name, needed in all_needed.items():
+              print(f"{jni_name} DT_NEEDED: {needed}")
+              for dep in needed:
+                  assert dep in allowed, f"{jni_name} unresolved dep {dep}"
+
+          egl_path = os.path.join(jni_dir, "libEGL_zink.so")
+          egl_dyn = subprocess.check_output(["readelf", "-d", egl_path], text=True)
+          assert "Library soname: [libEGL.so.1]" in egl_dyn, egl_dyn
+          egl_syms = subprocess.check_output(["nm", "-D", "--defined-only", egl_path], text=True)
+          for sym in (
+              "eglBindAPI",
+              "eglGetProcAddress",
+              "eglCreateContext",
+              "eglGetPlatformDisplay",
+              "eglQueryString",
+              "eglMakeCurrent",
+              "eglSwapBuffers",
+          ):
+              assert re.search(rf"\b{re.escape(sym)}\b", egl_syms), f"libEGL_zink.so missing export {sym}"
+
+          egl_bytes = open(egl_path, "rb").read()
+          for token in (
+              b"OpenGL ",
+              b"EGL_KHR_create_context",
+              b"EGL_KHR_create_context_no_error",
+              b"EGL_KHR_no_config_context",
+              b"EGL_EXT_platform_base",
+              b"EGL_KHR_client_get_all_proc_addresses",
+              b"EGL_KHR_platform_x11",
+          ):
+              assert token in egl_bytes, f"libEGL_zink.so missing token {token!r}"
+
+          gallium_bytes = open(os.path.join(jni_dir, "libgallium_zink.so"), "rb").read()
+          for token in (
+              b"zink",
+              b"libvulkan.so",
+              b"GL_ARB_compatibility",
+          ):
+              assert token in gallium_bytes, f"libgallium_zink.so missing token {token!r}"
+
+          with open(os.path.join(stage_jni, "soname-map-zink.json"), "w", encoding="utf-8", newline="\n") as f:
+              json.dump(dict(sorted(soname_map.items())), f, indent=2)
+              f.write("\n")
+
+          print(f"MESA-ZINK GATE PASS: {len(lib_specs)} libraries, {len(soname_map)} SONAME mappings")
+          PY
+
+      - name: Package Mesa Zink jniLibs archive and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf work/build work/src work/install
+          echo "Disk usage after build:"
+          df -h
+          tar -C work/stage-jni --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | zstd -19 -T0 -q -f -o artifacts/mesa-zink-jni-arm64.tar.zst
+          cd artifacts
+          sha256sum mesa-zink-jni-arm64.tar.zst > SHA256SUMS-zink.txt
+          cat SHA256SUMS-zink.txt
+          sha256sum -c SHA256SUMS-zink.txt
+
+      - name: Upload Mesa Zink artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mesa-zink-26.2.4-arm64
+          path: |
+            artifacts/mesa-zink-jni-arm64.tar.zst
+            artifacts/SHA256SUMS-zink.txt
+          retention-days: 7
+          if-no-files-found: error

@@ -1,0 +1,287 @@
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -514,6 +514,7 @@
+ static void init_paths(void)
+ {
+     Dl_info info;
++    const char *env_val;
+ 
+     if (!dladdr( init_paths, &info ) || !(ntdll_dir = realpath_dirname( info.dli_fname )))
+         fatal_error( "cannot get path to ntdll.so\n" );
+@@ -525,10 +526,42 @@
+     }
+     else
+     {
+-        if (!(dll_dir = remove_tail( ntdll_dir, get_so_dir(current_machine) ))) dll_dir = ntdll_dir;
++        if (!(dll_dir = remove_tail( ntdll_dir, get_so_dir(current_machine) )))
++        {
++            const char *env_dllpath = getenv( "WINEDLLPATH" );
++            if (env_dllpath && env_dllpath[0] == '/')
++            {
++                const char *colon = strchr( env_dllpath, ':' );
++                size_t dlen = colon ? (size_t)(colon - env_dllpath) : strlen( env_dllpath );
++                char *first = malloc( dlen + 1 );
++                memcpy( first, env_dllpath, dlen );
++                first[dlen] = 0;
++                dll_dir = first;
++            }
++            else dll_dir = ntdll_dir;
++        }
+         bin_dir = build_relative_path( dll_dir, LIBDIR "/wine", BINDIR );
+-        data_dir = build_relative_path( dll_dir, LIBDIR "/wine", DATADIR "/wine" );
+-        wineloader = build_path( ntdll_dir, "wine" );
++        if ((env_val = getenv( "WINEDATADIR" )) && env_val[0] == '/')
++            data_dir = strdup( env_val );
++        else
++            data_dir = build_relative_path( dll_dir, LIBDIR "/wine", DATADIR "/wine" );
++        if ((env_val = getenv( "WINELOADER" )) && env_val[0] == '/')
++            wineloader = strdup( env_val );
++        else
++        {
++            char *cand = build_path( ntdll_dir, "wine" );
++            if (access( cand, X_OK ) != 0)
++            {
++                char *alt = build_path( ntdll_dir, "libwine_loader.so" );
++                if (access( alt, X_OK ) == 0)
++                {
++                    free( cand );
++                    cand = alt;
++                }
++                else free( alt );
++            }
++            wineloader = cand;
++        }
+     }
+ 
+     set_dll_path();
+@@ -581,7 +614,21 @@
+     }
+     else
+ #endif
+-        asprintf( &argv[0], "%s-preloader", argv[1] );
++    {
++        const char *env_preloader = getenv( "WINEPRELOADER" );
++        if (env_preloader && env_preloader[0] == '/')
++            argv[0] = strdup( env_preloader );
++        else
++        {
++            char *prefix = remove_tail( argv[1], "libwine_loader.so" );
++            if (prefix)
++            {
++                argv[0] = build_path( prefix, "libwine_preloader.so" );
++                free( prefix );
++            }
++            else asprintf( &argv[0], "%s-preloader", argv[1] );
++        }
++    }
+ 
+ #ifdef __APPLE__
+     {
+@@ -694,8 +741,9 @@
+     if (build_dir)
+         return build_path_and_exec( pid, build_dir, "server/wineserver", argv );
+ 
++    if ((path = getenv( "WINESERVER" )) && *path && !build_path_and_exec( pid, "", path, argv )) return 0;
+     if (!build_path_and_exec( pid, bin_dir, "wineserver", argv )) return 0;
+-    if ((path = getenv( "WINESERVER" )) && !build_path_and_exec( pid, "", path, argv )) return 0;
++    if (!build_path_and_exec( pid, ntdll_dir, "libwineserver.so", argv )) return 0;
+ 
+     if ((path = getenv( "PATH" )))
+     {
+@@ -1756,8 +1804,39 @@
+ done:
+     if (NT_SUCCESS(status) && ext)
+     {
++        const char *unix_dir = getenv( "WINE_UNIX_LIB_DIR" );
++        const char *base_name;
++        char *resolved = NULL;
++
+         strcpy( ext, ".so" );
+-        set_builtin_unixlib_name( *module, ptr );
++        base_name = strrchr( ptr, '/' );
++        if (base_name) base_name++;
++        else base_name = ptr;
++        if (unix_dir && unix_dir[0] == '/')
++        {
++            char *cand = build_path( unix_dir, base_name );
++            if (access( cand, R_OK ) == 0) resolved = cand;
++            else
++            {
++                free( cand );
++                if (asprintf( &cand, "%s/libwine_%s", unix_dir, base_name ) != -1)
++                {
++                    if (access( cand, R_OK ) == 0) resolved = cand;
++                    else free( cand );
++                }
++            }
++        }
++        if (!resolved && access( ptr, R_OK ) != 0)
++        {
++            char *cand = NULL;
++            if (asprintf( &cand, "%s/libwine_%s", ntdll_dir, base_name ) != -1)
++            {
++                if (access( cand, R_OK ) == 0) resolved = cand;
++                else free( cand );
++            }
++        }
++        set_builtin_unixlib_name( *module, resolved ? resolved : ptr );
++        free( resolved );
+     }
+     free( file );
+     return status;
+@@ -1868,6 +1947,23 @@
+     }
+ 
+     strcpy( ext, ".so" );
++    {
++        const char *unix_dir = getenv( "WINE_UNIX_LIB_DIR" );
++        const char *base_name = file + pos + 1;
++        if (unix_dir && unix_dir[0] == '/')
++        {
++            char *cand = build_path( unix_dir, base_name );
++            handle = dlopen( cand, RTLD_NOW );
++            free( cand );
++            if (handle) goto done;
++            if (asprintf( &cand, "%s/libwine_%s", unix_dir, base_name ) != -1)
++            {
++                handle = dlopen( cand, RTLD_NOW );
++                free( cand );
++                if (handle) goto done;
++            }
++        }
++    }
+     for (i = 0; dll_paths[i]; i++)
+     {
+         ptr = prepend( file + pos, so_dir, strlen(so_dir) );
+@@ -1877,6 +1973,14 @@
+         ptr = prepend( file + pos, dll_paths[i], strlen(dll_paths[i]) );
+         if ((handle = dlopen( ptr, RTLD_NOW ))) goto done;
+     }
++    {
++        char *cand = NULL;
++        if (asprintf( &cand, "%s/libwine_%s", ntdll_dir, file + pos + 1 ) != -1)
++        {
++            handle = dlopen( cand, RTLD_NOW );
++            free( cand );
++        }
++    }
+ 
+  done:
+     free( file );
+@@ -2230,6 +2334,17 @@
+ 
+     if (is_arm64ec()) machine = main_image_info.Machine;
+     status = open_builtin_pe_file( name, &attr, &module, &size, &info, 0, 0, machine, FALSE, 0 );
++    if (status == STATUS_DLL_NOT_FOUND && !build_dir && dll_paths)
++    {
++        for (unsigned int i = 0; dll_paths[i]; i++)
++        {
++            char *cand = NULL;
++            if (asprintf( &cand, "%s%s/ntdll.dll", dll_paths[i], pe_dir ) == -1) continue;
++            status = open_builtin_pe_file( cand, &attr, &module, &size, &info, 0, 0, machine, FALSE, 0 );
++            if (status != STATUS_DLL_NOT_FOUND) { free( name ); name = cand; break; }
++            free( cand );
++        }
++    }
+     if (status == STATUS_DLL_NOT_FOUND)
+     {
+         free( name );
+@@ -2274,6 +2389,18 @@
+                              FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_OPEN,
+                              FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0 );
+     free( name );
++    if (status && !build_dir && dll_paths)
++    {
++        for (i = 0; dll_paths[i]; i++)
++        {
++            if (asprintf( &name, "%s%s/apisetschema.dll", dll_paths[i], pe_dir ) == -1) continue;
++            status = open_unix_file( &handle, name, GENERIC_READ | SYNCHRONIZE, &attr, 0,
++                                     FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_OPEN,
++                                     FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0 );
++            free( name );
++            if (!status) break;
++        }
++    }
+ 
+     if (!status)
+     {
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1365,10 +1365,10 @@
+     if (!mkdir( "dosdevices", 0777 ))
+     {
+ #ifdef __ANDROID__
+-        mkdir( "drive_d", 0777 );
++        const char *z_root = getenv( "WINE_DOSDEVICES_Z" );
++        mkdir( "drive_c", 0777 );
+         symlink( "../drive_c", "dosdevices/c:" );
+-        symlink( "/storage/emulated/0/", "dosdevices/d:" );
+-        symlink( "/data/data/app.gamenative/files/imagefs/", "dosdevices/z:" );
++        symlink( (z_root && z_root[0] == '/') ? z_root : "/", "dosdevices/z:" );
+ #else
+         mkdir( "drive_c", 0777 );
+         symlink( "../drive_c", "dosdevices/c:" );
+--- a/loader/Makefile.in
++++ b/loader/Makefile.in
+@@ -18,4 +18,4 @@
+ 
+ wine_preloader_OBJS = preloader.o preloader_mac.o
+ wine_preloader_DEPS = $(WINELOADER_DEPENDS)
+-wine_preloader_LDFLAGS = $(WINEPRELOADER_LDFLAGS)
++wine_preloader_LDFLAGS = $(WINEPRELOADER_LDFLAGS) -Wl,-z,max-page-size=16384
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -178,6 +178,12 @@
+         path = build_path( dir, "ntdll.so" );
+ 
+     handle = dlopen( path, RTLD_NOW );
++    if (!handle && !p)
++    {
++        char *alt_path = build_path( dir, "libwine_ntdll.so" );
++        handle = dlopen( alt_path, RTLD_NOW );
++        free( alt_path );
++    }
+     free( p );
+     free( dir );
+     free( path );
+@@ -201,7 +207,13 @@
+ 
+     init_reserved_areas();
+ 
+-    if ((handle = try_dlopen( get_self_exe() )) ||
++    {
++        const char *ntdll_env = getenv( "WINE_NTDLL_SO" );
++        handle = (ntdll_env && ntdll_env[0]) ? dlopen( ntdll_env, RTLD_NOW ) : NULL;
++    }
++
++    if (handle ||
++        (handle = try_dlopen( get_self_exe() )) ||
+         (handle = try_dlopen( argv[0] )))
+     {
+         void (*init_func)(int, char **) = dlsym( handle, "__wine_main" );
+--- a/server/unicode.c
++++ b/server/unicode.c
+@@ -277,8 +277,14 @@
+ 
+ static char *get_nls_dir(void)
+ {
++    const char *env_data_dir = getenv( "WINEDATADIR" );
+     char *p, *dir, *ret;
+ 
++    if (env_data_dir && env_data_dir[0] == '/')
++    {
++        if (asprintf( &ret, "%s/nls", env_data_dir ) != -1) return ret;
++    }
++
+ #if defined(__linux__) || defined(__FreeBSD_kernel__) || defined(__NetBSD__)
+     dir = realpath( "/proc/self/exe", NULL );
+ #elif defined (__FreeBSD__) || defined(__DragonFly__)
+@@ -350,7 +356,7 @@
+     }
+     if (!fd && getenv("XDG_DATA_DIRS")) {
+         char *share_dir = getenv("XDG_DATA_DIRS");
+-        char *path = malloc(strlen(share_dir) + strlen("/l_intl.nls") + 1);
++        char *path = malloc(strlen(share_dir) + strlen("/wine/nls/l_intl.nls") + 1);
+         sprintf(path, "%s/%s", share_dir, "wine/nls/l_intl.nls");
+         fd = open_fd( NULL, path, nt_name, O_RDONLY, &mode, FILE_READ_DATA,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,

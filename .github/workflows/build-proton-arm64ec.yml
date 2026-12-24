@@ -1,0 +1,632 @@
+name: Build Proton 11.0-3 ARM64EC Android Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      syslibs_run_id:
+        description: Optional run ID of build-bionic-syslibs.yml to consume
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-proton-arm64ec:
+    name: Build Proton 11.0-3 ARM64EC Bionic and PE Runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ANDROID_NDK_VERSION: 27.3.13750724
+      ANDROID_API: "28"
+      LLVM_MINGW_VER: "20250920"
+      LLVM_MINGW_SHA256: 8dd8c34fc051a50c2fae86015f35057f8aae93fe1e19b34537ef1269a8b4c772
+      PROTON_COMMIT_SHA: 6403ad6b8a4ef5a920db91d8f0a7910d1c13498c
+      NTSYNC_COMMIT_SHA: 56447e0e837c226c46035c493acabe189ceea0c7
+      VALVE_PROTON_ICU_SHA: 4e21446d57c7db2c092aa6198720b6e6e264eeee
+      ICU_X86_64_SHA256: 5fc3a5cf3af42d96f11c59db3033401ebd9488a2807175dd1931c873ca9a3387
+      ICU_X86_SHA256: baca946cfcd542ef6db86193660dfd65040673ce293ee46ad9442fdd3286b640
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleanup:"
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/.ghcup
+          if [ -n "${AGENT_TOOLSDIRECTORY:-}" ] && [ -d "${AGENT_TOOLSDIRECTORY}" ]; then
+            sudo rm -rf "${AGENT_TOOLSDIRECTORY}"
+          fi
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ -d "${ANDROID_SDK_DIR}/ndk" ]; then
+            sudo find "${ANDROID_SDK_DIR}/ndk" -mindepth 1 -maxdepth 1 ! -name "${ANDROID_NDK_VERSION}" -exec rm -rf {} +
+          fi
+          sudo rm -rf "${ANDROID_SDK_DIR}/system-images" "${ANDROID_SDK_DIR}/add-ons" "${ANDROID_SDK_DIR}/extras" "${ANDROID_SDK_DIR}/ndk-bundle" "${ANDROID_SDK_DIR}/platforms" "${ANDROID_SDK_DIR}/build-tools"
+          sudo chown -R "$(id -u):$(id -g)" "${ANDROID_SDK_DIR}"
+          echo "Disk usage after cleanup:"
+          df -h
+
+      - name: Install host build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            git \
+            curl \
+            ca-certificates \
+            flex \
+            bison \
+            gettext \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            python3 \
+            perl \
+            libfreetype6-dev \
+            libpng-dev \
+            zlib1g-dev \
+            zstd \
+            xz-utils \
+            binutils \
+            file
+          command -v gh
+          command -v rustup
+          command -v cargo
+
+      - name: Ensure pinned Android NDK, llvm-mingw, and Rust target
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${ANDROID_SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "${SDKMANAGER}"
+          (set +o pipefail; yes | "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" --licenses > /dev/null) || true
+          "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" "ndk;${ANDROID_NDK_VERSION}"
+          NDK_DIR="${ANDROID_SDK_DIR}/ndk/${ANDROID_NDK_VERSION}"
+          NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDK_SYSROOT="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          test -x "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang"
+          test -d "${NDK_SYSROOT}/usr/include"
+
+          mkdir -p work/toolchain work/src work/install work/stage-unix work/stage-pe artifacts
+          TAR="llvm-mingw-${LLVM_MINGW_VER}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          curl -fSL -o "work/${TAR}" "https://github.com/bylaws/llvm-mingw/releases/download/${LLVM_MINGW_VER}/${TAR}"
+          echo "${LLVM_MINGW_SHA256}  work/${TAR}" | sha256sum -c -
+          tar -C work/toolchain -xJf "work/${TAR}"
+          rm -f "work/${TAR}"
+          MINGW_BIN="${GITHUB_WORKSPACE}/work/toolchain/llvm-mingw-${LLVM_MINGW_VER}-ucrt-ubuntu-22.04-x86_64/bin"
+          test -x "${MINGW_BIN}/arm64ec-w64-mingw32-clang"
+          test -x "${MINGW_BIN}/aarch64-w64-mingw32-clang"
+          test -x "${MINGW_BIN}/i686-w64-mingw32-clang"
+          test -x "${MINGW_BIN}/llvm-dlltool"
+
+          rustup target add aarch64-linux-android
+
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
+          echo "NDK_BIN=${NDK_BIN}" >> "${GITHUB_ENV}"
+          echo "NDK_SYSROOT=${NDK_SYSROOT}" >> "${GITHUB_ENV}"
+          echo "MINGW_BIN=${MINGW_BIN}" >> "${GITHUB_ENV}"
+
+      - name: Download and verify Wave 1 Bionic dev sysroot
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYSLIBS_RUN_ID: ${{ inputs.syslibs_run_id }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${SYSLIBS_RUN_ID:-}"
+          if [ -n "${RUN_ID}" ]; then
+            if [[ ! "${RUN_ID}" =~ ^[0-9]+$ ]]; then
+              echo "ERROR: syslibs_run_id must be numeric" >&2
+              exit 1
+            fi
+          else
+            RUN_ID="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build-bionic-syslibs.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')"
+          fi
+          if [ -z "${RUN_ID}" ] || [ "${RUN_ID}" = "null" ]; then
+            echo "ERROR: No successful build-bionic-syslibs.yml run found on main" >&2
+            exit 1
+          fi
+          echo "Consuming Wave 1 bionic-syslibs-arm64 from run ID ${RUN_ID}"
+          mkdir -p work/wave1 work/sysroot work/wave1-jni
+          gh run download "${RUN_ID}" -R "${GITHUB_REPOSITORY}" -n bionic-syslibs-arm64 -D work/wave1
+          (
+            cd work/wave1
+            sha256sum -c SHA256SUMS-syslibs.txt
+          )
+          zstd -dc work/wave1/bionic-sysroot-dev-arm64.tar.zst | tar -C work/sysroot -xf -
+          zstd -dc work/wave1/bionic-syslibs-jni-arm64.tar.zst | tar -C work/wave1-jni -xf -
+          test -f work/wave1-jni/soname-map.json
+          test -f work/sysroot/lib/libX11.so
+          test -f work/sysroot/lib/libvulkan.so
+          test -f work/sysroot/lib/libasound.so
+          test -f work/sysroot/lib/libfreetype.so
+          test -f work/sysroot/lib/libfontconfig.so
+          test -f work/sysroot/lib/libandroid-sysvshm.so
+          rm -f work/wave1/bionic-sysroot-dev-arm64.tar.zst work/wave1/bionic-syslibs-jni-arm64.tar.zst
+          rm -rf work/wave1-jni/jniLibs work/wave1-jni/configs
+          echo "SYSROOT=${GITHUB_WORKSPACE}/work/sysroot" >> "${GITHUB_ENV}"
+          echo "WAVE1_SONAME_MAP=${GITHUB_WORKSPACE}/work/wave1-jni/soname-map.json" >> "${GITHUB_ENV}"
+
+      - name: Build pinned ntsync-android static library
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/src/ntsync-android
+          git -C work/src/ntsync-android init -q
+          git -C work/src/ntsync-android remote add origin https://github.com/GameNative/ntsync-android.git
+          git -C work/src/ntsync-android fetch --depth 1 origin "${NTSYNC_COMMIT_SHA}"
+          git -C work/src/ntsync-android checkout -q --detach FETCH_HEAD
+          test "$(git -C work/src/ntsync-android rev-parse HEAD)" = "${NTSYNC_COMMIT_SHA}"
+          (
+            cd work/src/ntsync-android
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang" \
+            AR="${NDK_BIN}/llvm-ar" \
+            cargo build --release --target aarch64-linux-android
+          )
+          test -s work/src/ntsync-android/target/aarch64-linux-android/release/libntsync_android.a
+          cp work/src/ntsync-android/target/aarch64-linux-android/release/libntsync_android.a "${SYSROOT}/lib/libntsync_android.a"
+          rm -f "${SYSROOT}/lib/libntsync_android.so"
+          rm -rf work/src/ntsync-android
+
+      - name: Fetch Proton-Wine, build wine-tools, and apply Android and W^X patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          PROTON_DIR="${GITHUB_WORKSPACE}/work/src/proton-wine"
+          mkdir -p "${PROTON_DIR}"
+          git -C "${PROTON_DIR}" init -q
+          git -C "${PROTON_DIR}" remote add origin https://github.com/GameNative/proton-wine.git
+          git -C "${PROTON_DIR}" fetch --depth 1 origin "${PROTON_COMMIT_SHA}"
+          git -C "${PROTON_DIR}" checkout -q --detach FETCH_HEAD
+          test "$(git -C "${PROTON_DIR}" rev-parse HEAD)" = "${PROTON_COMMIT_SHA}"
+
+          (
+            cd "${PROTON_DIR}"
+            bash autogen.sh
+            for TP in \
+              android/patches/tools/tools_winebuild_arm64ec_x86_64_asm.patch \
+              android/patches/tools/tools_winebuild_spec32_c_import_thunks.patch; do
+              git apply --check "${TP}"
+              git apply "${TP}"
+            done
+            mkdir -p wine-tools
+            cd wine-tools
+            ../configure --enable-win64 --without-x --without-gstreamer --without-vulkan --without-wayland
+            make -j"${JOBS}" __tooldeps__ nls/all
+          )
+
+          python3 - "${PROTON_DIR}" <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          pdir = sys.argv[1]
+          script = open(os.path.join(pdir, "build-scripts", "build-step-arm64ec.sh"), encoding="utf-8").read()
+          m = re.search(r"PATCHES=\((.*?)\n\s*\)", script, re.S)
+          assert m is not None, "PATCHES array not found in build-step-arm64ec.sh"
+          patches = re.findall(r'^\s*"([^"]+\.patch)"', m.group(1), re.M)
+          assert len(patches) == 103, f"expected 103 GameNative patches, got {len(patches)}"
+          for required in (
+              "arm64ec/dlls_ntdll_unix_virtual_c.patch",
+              "common/dlls_nsiproxy_sys_ip_c.patch",
+              "common/dlls_ntdll_makefile_in.patch",
+              "common/server_makefile_in.patch",
+              "common/dlls_win32u_opengl_c_gl_gpus_egl.patch",
+          ):
+              assert required in patches, f"missing required GameNative patch {required}"
+          for p in patches:
+              fp = os.path.join(pdir, "android", "patches", p)
+              assert os.path.isfile(fp), f"missing patch file {fp}"
+              subprocess.check_call(["git", "-C", pdir, "apply", "--check", fp])
+              subprocess.check_call(["git", "-C", pdir, "apply", fp])
+          print(f"Applied {len(patches)} GameNative Android/ARM64EC patches cleanly")
+          PY
+
+          git -C "${PROTON_DIR}" apply --check "${GITHUB_WORKSPACE}/patches/proton-narabox-nativelibdir-wx.patch"
+          git -C "${PROTON_DIR}" apply "${GITHUB_WORKSPACE}/patches/proton-narabox-nativelibdir-wx.patch"
+          grep -q 'force_anon' "${PROTON_DIR}/dlls/ntdll/unix/virtual.c"
+          grep -q 'WINE_NTDLL_SO' "${PROTON_DIR}/loader/main.c"
+          grep -q 'WINE_UNIX_LIB_DIR' "${PROTON_DIR}/dlls/ntdll/unix/loader.c"
+          grep -q 'WINE_DOSDEVICES_Z' "${PROTON_DIR}/dlls/ntdll/unix/server.c"
+          grep -q 'WINEDATADIR' "${PROTON_DIR}/server/unicode.c"
+          grep -q 'max-page-size=16384' "${PROTON_DIR}/loader/Makefile.in"
+
+      - name: Configure, build, and install Proton ARM64EC
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          PROTON_DIR="${GITHUB_WORKSPACE}/work/src/proton-wine"
+          INSTALL_DIR="${GITHUB_WORKSPACE}/work/install"
+          TARGET="aarch64-linux-android${ANDROID_API}"
+
+          export PATH="${MINGW_BIN}:${PATH}"
+          export CC="${NDK_BIN}/${TARGET}-clang"
+          export CXX="${NDK_BIN}/${TARGET}-clang++"
+          export AS="${NDK_BIN}/${TARGET}-clang"
+          export AR="${NDK_BIN}/llvm-ar"
+          export LD="${NDK_BIN}/ld.lld"
+          export RANLIB="${NDK_BIN}/llvm-ranlib"
+          export STRIP="${NDK_BIN}/llvm-strip"
+          export DLLTOOL="${MINGW_BIN}/llvm-dlltool"
+          export PKG_CONFIG="$(command -v pkg-config)"
+          export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
+          export PKG_CONFIG_PATH=""
+          export ACLOCAL_PATH="${SYSROOT}/share/aclocal"
+          export CPPFLAGS="--sysroot=${NDK_SYSROOT} -idirafter ${SYSROOT}/include"
+          export C_OPTS="-g0 -O2 -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES -Wno-declaration-after-statement -Wno-implicit-function-declaration -Wno-int-conversion"
+          export CFLAGS="${C_OPTS}"
+          export CXXFLAGS="${C_OPTS}"
+          export CROSSCFLAGS="-g0 -O2"
+          export LDFLAGS="-L${SYSROOT}/lib -Wl,-rpath-link,${SYSROOT}/lib -Wl,-z,max-page-size=16384"
+          export FREETYPE_CFLAGS="-I${SYSROOT}/include/freetype2"
+          export FREETYPE_LIBS="-L${SYSROOT}/lib -lfreetype"
+          export FONTCONFIG_CFLAGS="-I${SYSROOT}/include"
+          export FONTCONFIG_LIBS="-L${SYSROOT}/lib -lfontconfig"
+          export ALSA_CFLAGS="-I${SYSROOT}/include"
+          export ALSA_LIBS="-L${SYSROOT}/lib -lasound"
+          export X_CFLAGS="-I${SYSROOT}/include -I${SYSROOT}/include/X11"
+          export X_LIBS="-landroid-sysvshm"
+
+          (
+            cd "${PROTON_DIR}"
+            ./configure \
+              --enable-archs=arm64ec,aarch64,i386 \
+              --host="${TARGET}" \
+              --prefix="${INSTALL_DIR}" \
+              --bindir="${INSTALL_DIR}/bin" \
+              --libdir="${INSTALL_DIR}/lib" \
+              --exec-prefix="${INSTALL_DIR}" \
+              --with-mingw=clang \
+              --with-wine-tools=./wine-tools \
+              --enable-win64 \
+              --disable-win16 \
+              --enable-nls \
+              --disable-amd_ags_x64 \
+              --enable-wineandroid_drv=no \
+              --disable-tests \
+              --with-alsa \
+              --without-capi \
+              --without-coreaudio \
+              --without-cups \
+              --without-dbus \
+              --without-ffmpeg \
+              --with-fontconfig \
+              --with-freetype \
+              --without-gcrypt \
+              --without-gettext \
+              --with-gettextpo=no \
+              --without-gphoto \
+              --without-gnutls \
+              --without-gssapi \
+              --without-gstreamer \
+              --without-inotify \
+              --without-krb5 \
+              --without-netapi \
+              --without-opencl \
+              --with-opengl \
+              --without-oss \
+              --without-pcap \
+              --without-pcsclite \
+              --without-piper \
+              --with-pthread \
+              --without-pulse \
+              --without-sane \
+              --without-sdl \
+              --without-udev \
+              --without-unwind \
+              --without-usb \
+              --without-v4l2 \
+              --without-vosk \
+              --with-vulkan \
+              --without-wayland \
+              --with-x \
+              --x-includes="${SYSROOT}/include" \
+              --x-libraries="${SYSROOT}/lib" \
+              --with-xcomposite \
+              --with-xcursor \
+              --with-xfixes \
+              --with-xinput \
+              --with-xinput2 \
+              --without-xinerama \
+              --with-xrandr \
+              --with-xrender \
+              --without-xshape \
+              --with-xshm \
+              --without-xxf86vm \
+              ac_cv_lib_soname_EGL=libEGL.so.1 \
+              ac_cv_lib_soname_GL=libGL.so.1
+
+            grep -q '^#define SONAME_LIBEGL "libEGL.so.1"$' include/config.h
+            grep -q '^#define SONAME_LIBGL "libGL.so.1"$' include/config.h
+            grep -q '^#define SONAME_LIBVULKAN "libvulkan.so.1"$' include/config.h
+            grep -q '^#define SONAME_LIBX11 ' include/config.h
+            grep -q '^#define SONAME_LIBFREETYPE ' include/config.h
+            grep -q '^#define SONAME_LIBFONTCONFIG ' include/config.h
+            grep -q '^ALSA_LIBS = .*-lasound' Makefile
+            grep -q 'dlls/winex11.drv/winex11.so' Makefile
+            grep -q 'dlls/winevulkan/winevulkan.so' Makefile
+            grep -q 'dlls/winealsa.drv/winealsa.so' Makefile
+            grep -q 'dlls/win32u/win32u.so' Makefile
+            grep -q 'dlls/ntdll/ntdll.so' Makefile
+
+            make -j"${JOBS}"
+            make install -j"${JOBS}"
+          )
+
+          echo "Disk usage after make install:"
+          df -h
+          rm -rf "${PROTON_DIR}" "${GITHUB_WORKSPACE}/work/toolchain"
+          echo "Disk usage after removing build objects and toolchain:"
+          df -h
+
+      - name: Stage split Unix jniLibs and PE runtime and run verification gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/icu
+          ICU_BASE="https://raw.githubusercontent.com/ValveSoftware/Proton/${VALVE_PROTON_ICU_SHA}/icu"
+          curl -fSL -o work/icu/icu-6.8.2-x86_64.tar.xz "${ICU_BASE}/icu-6.8.2-x86_64.tar.xz"
+          echo "${ICU_X86_64_SHA256}  work/icu/icu-6.8.2-x86_64.tar.xz" | sha256sum -c -
+          curl -fSL -o work/icu/icu-6.8.2-x86.tar.xz "${ICU_BASE}/icu-6.8.2-x86.tar.xz"
+          echo "${ICU_X86_SHA256}  work/icu/icu-6.8.2-x86.tar.xz" | sha256sum -c -
+
+          python3 - \
+            "${GITHUB_WORKSPACE}/work/install" \
+            "${GITHUB_WORKSPACE}/work/stage-unix" \
+            "${GITHUB_WORKSPACE}/work/stage-pe" \
+            "${NDK_BIN}/llvm-strip" \
+            "${WAVE1_SONAME_MAP}" \
+            "${GITHUB_WORKSPACE}/work/icu" <<'PY'
+          import json
+          import os
+          import re
+          import shutil
+          import struct
+          import subprocess
+          import sys
+
+          inst_dir, stage_unix, stage_pe, strip_bin, wave1_map_path, icu_dir = sys.argv[1:7]
+          jni_dir = os.path.join(stage_unix, "jniLibs", "arm64-v8a")
+          os.makedirs(jni_dir, exist_ok=True)
+
+          with open(wave1_map_path, "r", encoding="utf-8") as f:
+              wave1_sonames = set(json.load(f).keys())
+
+          android_system_libs = {
+              "libc.so",
+              "libdl.so",
+              "libm.so",
+              "libz.so",
+              "liblog.so",
+              "libaaudio.so",
+              "libnativewindow.so",
+              "libsync.so",
+              "libandroid.so",
+          }
+
+          unix_dir = os.path.join(inst_dir, "lib", "wine", "aarch64-unix")
+          bin_dir = os.path.join(inst_dir, "bin")
+          assert os.path.isdir(unix_dir), f"missing {unix_dir}"
+          assert os.path.isdir(bin_dir), f"missing {bin_dir}"
+
+          proton_map = {}
+          staged_files = {}
+
+          def stage_unix_elf(src_path, jni_name, rel_keys):
+              real_src = os.path.realpath(src_path)
+              assert os.path.isfile(real_src), f"missing ELF {src_path}"
+              assert jni_name.startswith("lib") and jni_name.endswith(".so"), jni_name
+              if jni_name in staged_files:
+                  assert staged_files[jni_name] == real_src, f"filename collision for {jni_name}: {staged_files[jni_name]} vs {real_src}"
+              else:
+                  dst_path = os.path.join(jni_dir, jni_name)
+                  shutil.copy2(real_src, dst_path)
+                  r = subprocess.run([strip_bin, "--strip-all", dst_path], capture_output=True)
+                  if r.returncode != 0:
+                      subprocess.check_call([strip_bin, "--strip-debug", dst_path])
+                  staged_files[jni_name] = real_src
+              for rk in rel_keys:
+                  proton_map[rk] = jni_name
+
+          wineserver_src = os.path.join(bin_dir, "wineserver")
+          stage_unix_elf(wineserver_src, "libwineserver.so", ["bin/wineserver"])
+
+          wine_loader_src = os.path.join(unix_dir, "wine")
+          if not os.path.exists(wine_loader_src):
+              wine_loader_src = os.path.join(bin_dir, "wine")
+          stage_unix_elf(wine_loader_src, "libwine_loader.so", ["bin/wine", "lib/wine/aarch64-unix/wine"])
+
+          preloader_src = os.path.join(unix_dir, "wine-preloader")
+          if not os.path.exists(preloader_src):
+              preloader_src = os.path.join(bin_dir, "wine-preloader")
+          if os.path.exists(preloader_src):
+              stage_unix_elf(preloader_src, "libwine_preloader.so", ["bin/wine-preloader", "lib/wine/aarch64-unix/wine-preloader"])
+
+          proton_own_sonames = set()
+          for fn in sorted(os.listdir(unix_dir)):
+              if not fn.endswith(".so"):
+                  continue
+              stem = fn[:-3]
+              jni_name = f"libwine_{stem}.so"
+              stage_unix_elf(os.path.join(unix_dir, fn), jni_name, [f"lib/wine/aarch64-unix/{fn}"])
+              proton_own_sonames.add(fn)
+
+          all_needed = {}
+          for jni_name in sorted(staged_files.keys()):
+              dst_path = os.path.join(jni_dir, jni_name)
+              data = open(dst_path, "rb").read()
+              assert data[:4] == b"\x7fELF" and data[4] == 2 and data[5] == 1, jni_name
+              e_type, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<HHIQQQIHHH", data, 16)
+              if jni_name == "libwine_preloader.so":
+                  assert e_type in (2, 3), f"{jni_name}: unexpected e_type={e_type}"
+              else:
+                  assert e_type == 3, f"{jni_name}: expected ET_DYN (3), got e_type={e_type}"
+              assert e_machine == 183, f"{jni_name}: expected EM_AARCH64 (183), got {e_machine}"
+              loads = 0
+              for i in range(e_phnum):
+                  p_type, _, _, _, _, _, _, p_align = struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
+                  if p_type == 1:
+                      loads += 1
+                      assert p_align >= 0x4000, f"{jni_name} PT_LOAD align {hex(p_align)} < 0x4000"
+              assert loads > 0, jni_name
+
+              dyn = subprocess.check_output(["readelf", "-d", dst_path], text=True)
+              needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn)
+              for bad in ("libc.so.6", "ld-linux", "libc++_shared.so"):
+                  assert not any(bad in n for n in needed), f"{jni_name} forbidden dep {needed}"
+              assert "com.termux" not in dyn and "app.gamenative" not in dyn, f"{jni_name} leaked foreign path in dynamic section"
+              all_needed[jni_name] = needed
+              soname_m = re.search(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", dyn)
+              if soname_m:
+                  proton_own_sonames.add(soname_m.group(1))
+
+          allowed = android_system_libs | wave1_sonames | proton_own_sonames
+          for jni_name, needed in all_needed.items():
+              for dep in needed:
+                  assert dep in allowed, f"{jni_name} unresolved DT_NEEDED {dep} (needed={needed})"
+
+          for req_elf in (
+              "libwine_winevulkan.so",
+              "libwine_winex11.so",
+              "libwine_winealsa.so",
+              "libwine_win32u.so",
+              "libwine_ntdll.so",
+              "libwine_loader.so",
+              "libwineserver.so",
+          ):
+              assert req_elf in staged_files, f"missing required Unix ELF {req_elf}"
+
+          loader_syms = subprocess.check_output(["nm", "-D", "--defined-only", os.path.join(jni_dir, "libwine_loader.so")], text=True)
+          for sym in ("wine_main_preload_info", "wine_r_debug"):
+              assert re.search(rf"\b{re.escape(sym)}\b", loader_syms), f"libwine_loader.so missing {sym}"
+          loader_bytes = open(os.path.join(jni_dir, "libwine_loader.so"), "rb").read()
+          assert b"WINE_NTDLL_SO" in loader_bytes and b"libwine_ntdll.so" in loader_bytes
+
+          ntdll_syms = subprocess.check_output(["nm", "-D", "--defined-only", os.path.join(jni_dir, "libwine_ntdll.so")], text=True)
+          assert re.search(r"\b__wine_main\b", ntdll_syms), "libwine_ntdll.so missing __wine_main"
+          ntdll_bytes = open(os.path.join(jni_dir, "libwine_ntdll.so"), "rb").read()
+          for tok in (b"WINE_UNIX_LIB_DIR", b"WINEDATADIR", b"WINEPRELOADER", b"WINE_DOSDEVICES_Z", b"ntsync"):
+              assert tok in ntdll_bytes, f"libwine_ntdll.so missing token {tok!r}"
+
+          server_bytes = open(os.path.join(jni_dir, "libwineserver.so"), "rb").read()
+          assert b"WINEDATADIR" in server_bytes and b"ntsync" in server_bytes
+
+          win32u_bytes = open(os.path.join(jni_dir, "libwine_win32u.so"), "rb").read()
+          assert b"libEGL.so.1" in win32u_bytes, "libwine_win32u.so missing libEGL.so.1"
+          assert b"libvulkan.so.1" in win32u_bytes, "libwine_win32u.so missing libvulkan.so.1"
+
+          vk_syms = subprocess.check_output(["nm", "-D", "--defined-only", os.path.join(jni_dir, "libwine_winevulkan.so")], text=True)
+          assert re.search(r"\b__wine_unix_call_funcs\b", vk_syms), "libwine_winevulkan.so missing __wine_unix_call_funcs"
+
+          assert any(d in ("libasound.so", "libasound.so.2") for d in all_needed["libwine_winealsa.so"]), all_needed["libwine_winealsa.so"]
+          assert any(d in ("libX11.so", "libX11.so.6") for d in all_needed["libwine_winex11.so"]), all_needed["libwine_winex11.so"]
+          assert "libandroid-sysvshm.so" in all_needed["libwine_winex11.so"], all_needed["libwine_winex11.so"]
+
+          with open(os.path.join(stage_unix, "proton-unix-map.json"), "w", encoding="utf-8", newline="\n") as f:
+              json.dump(dict(sorted(proton_map.items())), f, indent=2)
+              f.write("\n")
+
+          for rel_tree in (
+              os.path.join("lib", "wine", "aarch64-windows"),
+              os.path.join("lib", "wine", "i386-windows"),
+              os.path.join("share", "wine"),
+          ):
+              src_tree = os.path.join(inst_dir, rel_tree)
+              dst_tree = os.path.join(stage_pe, rel_tree)
+              assert os.path.isdir(src_tree), f"missing {src_tree}"
+              shutil.copytree(src_tree, dst_tree, symlinks=True)
+
+          pe_strip_exts = (".dll", ".exe", ".drv", ".sys", ".cpl", ".ocx", ".acm", ".ax")
+          for root, _, files in os.walk(os.path.join(stage_pe, "lib", "wine")):
+              for fn in files:
+                  fp = os.path.join(root, fn)
+                  if os.path.islink(fp):
+                      continue
+                  if fn.endswith(".a") or fn.endswith(".def"):
+                      os.remove(fp)
+                      continue
+                  if fn.lower().endswith(pe_strip_exts):
+                      r = subprocess.run([strip_bin, "--strip-all", fp], capture_output=True)
+                      if r.returncode != 0:
+                          subprocess.run([strip_bin, "--strip-debug", fp], capture_output=True)
+
+          subprocess.check_call([
+              "tar", "--no-same-owner", "-xJf",
+              os.path.join(icu_dir, "icu-6.8.2-x86_64.tar.xz"),
+              "-C", os.path.join(stage_pe, "lib", "wine", "aarch64-windows"),
+          ])
+          subprocess.check_call([
+              "tar", "--no-same-owner", "-xJf",
+              os.path.join(icu_dir, "icu-6.8.2-x86.tar.xz"),
+              "-C", os.path.join(stage_pe, "lib", "wine", "i386-windows"),
+          ])
+
+          for dll in ("msvcr110.dll", "msvcp140.dll", "vcruntime140.dll", "ucrtbase.dll", "opengl32.dll"):
+              p = os.path.join(stage_pe, "lib", "wine", "i386-windows", dll)
+              assert os.path.isfile(p) and os.path.getsize(p) > 0, f"missing i386-windows/{dll}"
+
+          for dll in ("ntdll.dll", "kernel32.dll", "vulkan-1.dll"):
+              p = os.path.join(stage_pe, "lib", "wine", "aarch64-windows", dll)
+              assert os.path.isfile(p) and os.path.getsize(p) > 0, f"missing aarch64-windows/{dll}"
+
+          for nls in ("l_intl.nls", "locale.nls"):
+              p = os.path.join(stage_pe, "share", "wine", "nls", nls)
+              assert os.path.isfile(p) and os.path.getsize(p) > 0, f"missing share/wine/nls/{nls}"
+
+          pe_file_count = 0
+          for root, _, files in os.walk(stage_pe):
+              for fn in files:
+                  fp = os.path.join(root, fn)
+                  if os.path.islink(fp):
+                      continue
+                  pe_file_count += 1
+                  with open(fp, "rb") as fh:
+                      magic = fh.read(4)
+                  assert magic != b"\x7fELF", f"FORBIDDEN Linux ELF inside PE runtime: {fp}"
+
+          print(f"PROTON GATE PASS: {len(staged_files)} Unix ELFs, {len(proton_map)} map entries, {pe_file_count} PE/data files with 0 ELFs")
+          PY
+          rm -rf work/icu
+
+      - name: Package split Proton archives and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf work/install work/sysroot
+          echo "Disk usage before packaging:"
+          df -h
+          tar -C work/stage-unix --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | zstd -19 -T0 -q -f -o artifacts/proton-unix-jni-arm64.tar.zst
+          tar -C work/stage-pe --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | zstd -19 -T0 -q -f -o artifacts/proton-pe-runtime.tar.zst
+          ls -lh artifacts/proton-unix-jni-arm64.tar.zst artifacts/proton-pe-runtime.tar.zst
+          python3 -c 'import os; assert os.path.getsize("artifacts/proton-pe-runtime.tar.zst") < 450 * 1024 * 1024'
+          cd artifacts
+          sha256sum proton-unix-jni-arm64.tar.zst proton-pe-runtime.tar.zst > SHA256SUMS-proton.txt
+          cat SHA256SUMS-proton.txt
+          sha256sum -c SHA256SUMS-proton.txt
+          echo "Disk usage after packaging:"
+          df -h
+
+      - name: Upload Proton ARM64EC artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: proton-11.0-3-arm64ec
+          path: |
+            artifacts/proton-unix-jni-arm64.tar.zst
+            artifacts/proton-pe-runtime.tar.zst
+            artifacts/SHA256SUMS-proton.txt
+          retention-days: 7
+          if-no-files-found: error
