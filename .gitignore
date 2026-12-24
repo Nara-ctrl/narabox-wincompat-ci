@@ -1,0 +1,10 @@
+artifacts/
+build/
+work/
+dist/
+*.tar.zst
+*.tar.xz
+*.so
+*.dll
+*.a
+.DS_Store

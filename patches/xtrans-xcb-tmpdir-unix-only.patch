@@ -1,0 +1,101 @@
+--- a/xtrans/Xtranssock.c
++++ b/xtrans/Xtranssock.c
+@@ -143,6 +143,2 @@
+ 
+-#ifdef __linux__
+-#define HAVE_ABSTRACT_SOCKETS
+-#endif
+-
+ #define MIN_BACKLOG 128
+@@ -758,7 +754,22 @@
+ 	upath = "";
+ 
++    if (abstract)
++	return -1;
++    if (*port != '/' && strncmp(upath, "/tmp/", 5) == 0) {
++	const char *tmpdir = getenv("TMPDIR");
++	size_t tlen;
++	char resolved[108];
++	if (!tmpdir || tmpdir[0] != '/')
++	    return -1;
++	tlen = strlen(tmpdir);
++	while (tlen > 1 && tmpdir[tlen - 1] == '/')
++	    tlen--;
++	if (snprintf(resolved, sizeof(resolved), "%.*s%s", (int)tlen, tmpdir, upath + 4) >= (int)sizeof(resolved))
++	    return -1;
++	upath = resolved;
++    }
+     if ((ssize_t)(strlen(at) + strlen(upath) + strlen(port)) > maxlen)
+ 	return -1;
+     snprintf(path, sizeof(s.sun_path), "%s%s%s", at, upath, port);
+     return 0;
+ }
+@@ -1330,5 +1341,10 @@
+ TRANS(SocketINETConnect) (XtransConnInfo ciptr,
+                           const char *host, const char *port)
+ 
+ {
++    (void)ciptr;
++    (void)host;
++    (void)port;
++    errno = EAFNOSUPPORT;
++    return TRANS_CONNECT_FAILED;
+     struct sockaddr *	socketaddr = NULL;
+--- a/libxcb/src/xcb_util.c
++++ b/libxcb/src/xcb_util.c
+@@ -247,13 +247,19 @@
+ static int _xcb_open(const char *host, char *protocol, const int display)
+ {
+     int fd;
+-#ifdef __hpux
+-    static const char unix_base[] = "/usr/spool/sockets/X11/";
+-#else
+-    static const char unix_base[] = "/tmp/.X11-unix/X";
+-#endif
+-    const char *base = unix_base;
++    const char *tmpdir = getenv("TMPDIR");
++    size_t tlen;
++    char tmp_base[PATH_MAX];
++    const char *base;
+     size_t filelen;
+     char *file = NULL;
+     int actual_filelen;
++    if (!tmpdir || tmpdir[0] != '/')
++        return -1;
++    tlen = strlen(tmpdir);
++    while (tlen > 1 && tmpdir[tlen - 1] == '/')
++        tlen--;
++    if (snprintf(tmp_base, sizeof(tmp_base), "%.*s/.X11-unix/X", (int)tlen, tmpdir) >= (int)sizeof(tmp_base))
++        return -1;
++    base = tmp_base;
+ 
+@@ -314,19 +320,6 @@
+         filelen = MIN(actual_filelen, filelen - 1);
+-#ifdef HAVE_ABSTRACT_SOCKETS
+-        fd = _xcb_open_abstract(protocol, file, filelen);
+-        if (fd >= 0 || (errno != ENOENT && errno != ECONNREFUSED))
+-        {
+-            free(file);
+-            return fd;
+-        }
+-#endif
+     }
+     fd = _xcb_open_unix(protocol, file);
+     free(file);
+-
+-    if (fd < 0 && !protocol && *host == '\0') {
+-            unsigned short port = X_TCP_PORT + display;
+-            fd = _xcb_open_tcp(host, protocol, port);
+-    }
+ 
+     return fd;
+@@ -368,4 +361,9 @@
+ static int _xcb_open_tcp(const char *host, char *protocol, const unsigned short port)
+ {
++    (void)host;
++    (void)protocol;
++    (void)port;
++    errno = EAFNOSUPPORT;
++    return -1;
+     int fd = -1;
+ #if HAVE_GETADDRINFO

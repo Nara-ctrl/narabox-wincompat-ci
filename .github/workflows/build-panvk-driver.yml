@@ -1,0 +1,214 @@
+name: Build PanVK-kbase v26.3.1 Android ARM64 Driver
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-panvk-driver:
+    name: Build PanVK-kbase v26.3.1 ARM64 Bionic Driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PANVK_REPO_SHA: 3c82008657f3edd44cc5fbed4c2f80f8a29c90fc
+      MESA_COMMIT_SHA: 5a07217f034b3e50d8c7c7794f97a2df1742613b
+      ANDROID_NDK_VERSION: 29.0.14206865
+      ANDROID_API: "29"
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleanup:"
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/.ghcup
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ -d "${ANDROID_SDK_DIR}/ndk" ]; then
+            sudo find "${ANDROID_SDK_DIR}/ndk" -mindepth 1 -maxdepth 1 ! -name "${ANDROID_NDK_VERSION}" -exec rm -rf {} +
+          fi
+          sudo rm -rf "${ANDROID_SDK_DIR}/system-images" "${ANDROID_SDK_DIR}/add-ons" "${ANDROID_SDK_DIR}/extras" "${ANDROID_SDK_DIR}/ndk-bundle"
+          sudo chown -R "$(id -u):$(id -g)" "${ANDROID_SDK_DIR}"
+          echo "Disk usage after cleanup:"
+          df -h
+
+      - name: Install host build tools and headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            git \
+            curl \
+            ca-certificates \
+            meson \
+            ninja-build \
+            pkg-config \
+            python3 \
+            python3-mako \
+            python3-yaml \
+            python3-packaging \
+            flex \
+            bison \
+            glslang-tools \
+            llvm-dev \
+            libclang-dev \
+            libclang-cpp-dev \
+            libclc-dev \
+            libllvmspirvlib-dev \
+            spirv-tools \
+            libspirv-tools-dev \
+            libelf-dev \
+            zlib1g-dev \
+            libexpat1-dev \
+            libdrm-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-dri3-dev \
+            libxcb-present-dev \
+            libxcb-randr0-dev \
+            libxcb-shm0-dev \
+            libxcb-sync-dev \
+            libxcb-xfixes0-dev \
+            libxshmfence-dev \
+            zstd \
+            binutils \
+            file
+
+      - name: Ensure pinned Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${ANDROID_SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "${SDKMANAGER}"
+          (set +o pipefail; yes | "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" --licenses > /dev/null) || true
+          "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" "ndk;${ANDROID_NDK_VERSION}"
+          NDK_DIR="${ANDROID_SDK_DIR}/ndk/${ANDROID_NDK_VERSION}"
+          test -x "${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
+          echo "ANDROID_HOME=${ANDROID_SDK_DIR}" >> "${GITHUB_ENV}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_DIR}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Fetch pinned panvk-kbase-android and Mesa sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p panvk-src artifacts
+          git -C panvk-src init
+          git -C panvk-src remote add origin https://github.com/zenithblue-oss/panvk-kbase-android.git
+          git -C panvk-src fetch --depth 1 origin "${PANVK_REPO_SHA}"
+          git -C panvk-src checkout --detach FETCH_HEAD
+          test "$(git -C panvk-src rev-parse HEAD)" = "${PANVK_REPO_SHA}"
+          python3 -c 'import json, os; d = json.load(open("panvk-src/sources.lock")); assert d["mesaCommit"] == os.environ["MESA_COMMIT_SHA"], d["mesaCommit"]'
+          mkdir -p panvk-src/work/mesa
+          git -C panvk-src/work/mesa init
+          git -C panvk-src/work/mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          git -C panvk-src/work/mesa fetch --depth 1 origin "${MESA_COMMIT_SHA}"
+          git -C panvk-src/work/mesa checkout --detach FETCH_HEAD
+          test "$(git -C panvk-src/work/mesa rev-parse HEAD)" = "${MESA_COMMIT_SHA}"
+
+      - name: Prepare patched PanVK universal tree and build Android ARM64 ICD
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global user.name "NaraBox CI"
+          git config --global user.email "ci@narabox.local"
+          cd panvk-src
+          ./scripts/prepare-rc5-tree.sh --mesa "${PWD}/work/mesa"
+          MESA="${PWD}/work/mesa" \
+          ANDROID_API="${ANDROID_API}" \
+          ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT}" \
+          PANVK_JOBS="$(nproc)" \
+          ./scripts/build-android.sh --profile g615-v11-csf --api "${ANDROID_API}" --ndk "${ANDROID_NDK_ROOT}"
+          SO_PATH="${PWD}/dist/android-g615-v11-csf/libvulkan_panfrost.so"
+          test -s "${SO_PATH}"
+          cp "${SO_PATH}" "${GITHUB_WORKSPACE}/artifacts/libvulkan_panfrost.so"
+
+      - name: Run Gate A static ELF, 16KB alignment, Bionic ABI, and WSI checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO="${GITHUB_WORKSPACE}/artifacts/libvulkan_panfrost.so"
+          ./panvk-src/scripts/validate-binary.sh --abi android "${SO}"
+          python3 - "${SO}" <<'PY'
+          import re
+          import struct
+          import subprocess
+          import sys
+
+          so_path = sys.argv[1]
+          data = open(so_path, "rb").read()
+          assert data[:4] == b"\x7fELF", "not ELF"
+          assert data[4] == 2 and data[5] == 1, "not ELF64 LE"
+          e_type, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<HHIQQQIHHH", data, 16)
+          assert e_type == 3, f"unexpected e_type {e_type}"
+          assert e_machine == 183, f"expected AArch64 (183), got {e_machine}"
+
+          load_count = 0
+          for i in range(e_phnum):
+              p_type, _, _, _, _, _, _, p_align = struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
+              if p_type == 1:
+                  load_count += 1
+                  assert p_align >= 0x4000, f"PT_LOAD segment {i} align {hex(p_align)} < 0x4000"
+          assert load_count > 0, "no PT_LOAD segments"
+
+          dyn = subprocess.check_output(["readelf", "-d", so_path], text=True)
+          soname_match = re.search(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", dyn)
+          assert soname_match and soname_match.group(1) == "libvulkan_panfrost.so", f"bad soname: {soname_match}"
+          needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn)
+          print("DT_NEEDED:", needed)
+          assert "libc.so" in needed, "missing Bionic libc.so"
+          for bad in ("libc.so.6", "libc++_shared.so", "libX11", "libxcb"):
+              assert not any(bad in n for n in needed), f"forbidden DT_NEEDED: {needed}"
+
+          syms = subprocess.check_output(["nm", "-D", "--defined-only", so_path], text=True)
+          for exp in (
+              "vk_icdNegotiateLoaderICDInterfaceVersion",
+              "vk_icdGetInstanceProcAddr",
+              "vk_icdGetPhysicalDeviceProcAddr",
+              "HMI",
+          ):
+              assert re.search(rf"\b{re.escape(exp)}\b", syms), f"missing export {exp}"
+
+          for token in (
+              b"VK_KHR_android_surface",
+              b"VK_KHR_xcb_surface",
+              b"VK_KHR_xlib_surface",
+              b"VK_ANDROID_native_buffer",
+              b"Mesa 26.3.0-devel",
+          ):
+              assert token in data, f"missing WSI/driver token {token!r}"
+
+          print(f"GATE-A PASS: {so_path} ({len(data)} bytes, {load_count} 16KB PT_LOAD segments)")
+          PY
+
+      - name: Package PanVK driver archive and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk usage after build:"
+          df -h
+          cd artifacts
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - libvulkan_panfrost.so | zstd -19 -T0 -q -f -o panvk-driver-arm64.tar.zst
+          sha256sum panvk-driver-arm64.tar.zst libvulkan_panfrost.so > SHA256SUMS-panvk.txt
+          cat SHA256SUMS-panvk.txt
+          sha256sum -c SHA256SUMS-panvk.txt
+
+      - name: Upload PanVK driver artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: panvk-driver-v26.3.1-arm64
+          path: |
+            artifacts/panvk-driver-arm64.tar.zst
+            artifacts/SHA256SUMS-panvk.txt
+          retention-days: 7
+          if-no-files-found: error

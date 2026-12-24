@@ -1,0 +1,687 @@
+name: Build Android Bionic Syslibs and Dev Sysroot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-bionic-syslibs:
+    name: Build Pure Bionic ARM64 Syslibs and Dev Sysroot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ANDROID_NDK_VERSION: 29.0.14206865
+      ANDROID_API: "29"
+      UTIL_MACROS_SHA: a9d71e3fd8e6758b70be31c586921bbbcd2a8449
+      XORGPROTO_SHA: 67469711055522b8adb2d795b01e7ba98cb8816c
+      XCBPROTO_SHA: 77d7fc04da729ddc5ed4aacf30253726fac24dca
+      XTRANS_SHA: 0dc46e7ed5bdd876467f9dbb314ba6b8094e541b
+      LIBXAU_SHA: a9c65683e68b3a4349afee5d7673b393fb924d2e
+      LIBXCB_SHA: 622152ee42a310876f10602601206954b8d0613e
+      LIBXSHMFENCE_SHA: 89f064748554e11832a3ec783945e1f4c7fe846e
+      LIBX11_SHA: 59917d28a3c41ad22d6fc52e323cafe2cdd596d5
+      LIBXEXT_SHA: 3826a58d190c2d8093d3586cb33867668cbb4553
+      LIBXFIXES_SHA: c1cab28e27dd1c5a81394965248b57e490ccf2ca
+      LIBXRENDER_SHA: 46e12ff9e8e4d3f0313a2f097df93dbfdc14f92f
+      LIBXRANDR_SHA: 512bf0b15b5597c721ff8c61083616ca9040fa72
+      LIBXCURSOR_SHA: 8ae6cf61b18ecddf26f72a07bbfbd1ea9f022c36
+      LIBXI_SHA: 3c2d5aedd7708c75710b39268631762de904c304
+      LIBXCOMPOSITE_SHA: cecff847395deb553b6331f31776f9cbfc809add
+      LIBXXF86VM_SHA: 4f7497ee3b0deb0418ce48dcd862fd6c23e20064
+      LIBDRM_SHA: 76a1e97a9a7c29fa3035bb370d654791bdc23d90
+      VULKAN_HEADERS_SHA: 6802bb4733b63ed5efd3adb308a6c885ef180ea1
+      VULKAN_LOADER_SHA: fa218055ff4948b159f31d43f800c808a13d51df
+      PANVK_REPO_SHA: 3c82008657f3edd44cc5fbed4c2f80f8a29c90fc
+      PCM_AAUDIO_SHA256: f02612363f4029e5d733ba83cf259d4c2504da90aa9ee41a80604352eaab082c
+      ALSA_LIB_VER: 1.2.16.1
+      ALSA_LIB_SHA256: f740db7f488255944ffd4428416ee3390a96742856916433df468c281436480e
+      LIBEXPAT_SHA: f9a3eeb3e09fbea04b1c451ffc422ab2f1e45744
+      LIBPNG_SHA: 872555f4ba910252783af1507f9e7fe1653be252
+      FREETYPE_SHA: 42608f77f20749dd6ddc9e0536788eaad70ea4b5
+      FONTCONFIG_SHA: 127bb4dbfca7ba669eb40212ffcf24dd8f30351b
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleanup:"
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/.ghcup
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ -d "${ANDROID_SDK_DIR}/ndk" ]; then
+            sudo find "${ANDROID_SDK_DIR}/ndk" -mindepth 1 -maxdepth 1 ! -name "${ANDROID_NDK_VERSION}" -exec rm -rf {} +
+          fi
+          sudo rm -rf "${ANDROID_SDK_DIR}/system-images" "${ANDROID_SDK_DIR}/add-ons" "${ANDROID_SDK_DIR}/extras" "${ANDROID_SDK_DIR}/ndk-bundle"
+          sudo chown -R "$(id -u):$(id -g)" "${ANDROID_SDK_DIR}"
+          echo "Disk usage after cleanup:"
+          df -h
+
+      - name: Install host build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            git \
+            curl \
+            ca-certificates \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            meson \
+            ninja-build \
+            cmake \
+            gperf \
+            gettext \
+            python3 \
+            python3-mako \
+            zstd \
+            bzip2 \
+            xz-utils \
+            binutils \
+            file
+
+      - name: Ensure pinned Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="${ANDROID_SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "${SDKMANAGER}"
+          (set +o pipefail; yes | "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" --licenses > /dev/null) || true
+          "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" "ndk;${ANDROID_NDK_VERSION}"
+          NDK_DIR="${ANDROID_SDK_DIR}/ndk/${ANDROID_NDK_VERSION}"
+          NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          NDK_SYSROOT="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          test -x "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang"
+          test -d "${NDK_SYSROOT}/usr/include"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
+          echo "NDK_BIN=${NDK_BIN}" >> "${GITHUB_ENV}"
+          echo "NDK_SYSROOT=${NDK_SYSROOT}" >> "${GITHUB_ENV}"
+          echo "SYSROOT=${GITHUB_WORKSPACE}/work/sysroot" >> "${GITHUB_ENV}"
+
+      - name: Prepare cross-compilation toolchains and workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${SYSROOT}/include" "${SYSROOT}/lib/pkgconfig" "${SYSROOT}/share/pkgconfig" "${SYSROOT}/share/aclocal" "${SYSROOT}/lib/python3/site-packages" work/src work/build artifacts
+          cat > "${SYSROOT}/lib/pkgconfig/zlib.pc" <<'EOF'
+          Name: zlib
+          Description: Android NDK sysroot zlib
+          Version: 1.3
+          Libs: -lz
+          Cflags:
+          EOF
+          cat > work/meson-android-arm64.ini <<EOF
+          [binaries]
+          c = '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang'
+          cpp = '${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++'
+          ar = '${NDK_BIN}/llvm-ar'
+          strip = '${NDK_BIN}/llvm-strip'
+          pkg-config = 'pkg-config'
+
+          [built-in options]
+          c_args = ['-O2', '-fPIC', '-I${SYSROOT}/include']
+          cpp_args = ['-O2', '-fPIC', '-I${SYSROOT}/include']
+          c_link_args = ['-L${SYSROOT}/lib', '-Wl,-z,max-page-size=16384']
+          cpp_link_args = ['-L${SYSROOT}/lib', '-static-libstdc++', '-Wl,-z,max-page-size=16384']
+
+          [properties]
+          pkg_config_libdir = ['${SYSROOT}/lib/pkgconfig', '${SYSROOT}/share/pkgconfig']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          EOF
+          cat > work/cmake-bionic-linux-arm64.cmake <<EOF
+          set(CMAKE_SYSTEM_NAME Linux)
+          set(CMAKE_SYSTEM_PROCESSOR aarch64)
+          set(CMAKE_C_COMPILER "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang")
+          set(CMAKE_CXX_COMPILER "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++")
+          set(CMAKE_ASM_COMPILER "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang")
+          set(CMAKE_AR "${NDK_BIN}/llvm-ar")
+          set(CMAKE_RANLIB "${NDK_BIN}/llvm-ranlib")
+          set(CMAKE_STRIP "${NDK_BIN}/llvm-strip")
+          set(CMAKE_FIND_ROOT_PATH "${SYSROOT}" "${NDK_SYSROOT}/usr")
+          set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+          set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+          set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+          set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+          EOF
+
+      - name: Build X11 and XCB protocol, patched xtrans, and client libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          export CC="${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang"
+          export CXX="${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++"
+          export AR="${NDK_BIN}/llvm-ar"
+          export RANLIB="${NDK_BIN}/llvm-ranlib"
+          export STRIP="${NDK_BIN}/llvm-strip"
+          export CFLAGS="-O2 -fPIC -I${SYSROOT}/include"
+          export CXXFLAGS="-O2 -fPIC -I${SYSROOT}/include"
+          export LDFLAGS="-L${SYSROOT}/lib -Wl,-z,max-page-size=16384"
+          export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
+          export PKG_CONFIG_PATH=""
+          export ACLOCAL_PATH="${SYSROOT}/share/aclocal:/usr/share/aclocal"
+
+          fetch_git() {
+            local dir="$1"
+            local url="$2"
+            local sha="$3"
+            mkdir -p "${dir}"
+            git -C "${dir}" init
+            git -C "${dir}" remote add origin "${url}"
+            git -C "${dir}" fetch --depth 1 origin "${sha}"
+            git -C "${dir}" checkout --detach FETCH_HEAD
+            test "$(git -C "${dir}" rev-parse HEAD)" = "${sha}"
+          }
+
+          build_autotools() {
+            local name="$1"
+            local src="$2"
+            shift 2
+            (
+              cd "${src}"
+              autoreconf -fi
+              ./configure --host=aarch64-linux-android --prefix="${SYSROOT}" --disable-static --enable-shared "$@"
+              make -j"${JOBS}"
+              make install
+            )
+          }
+
+          fetch_git work/src/util-macros https://gitlab.freedesktop.org/xorg/util/macros.git "${UTIL_MACROS_SHA}"
+          (
+            cd work/src/util-macros
+            autoreconf -fi
+            ./configure --prefix="${SYSROOT}"
+            make install
+          )
+
+          fetch_git work/src/xorgproto https://gitlab.freedesktop.org/xorg/proto/xorgproto.git "${XORGPROTO_SHA}"
+          meson setup work/build/xorgproto work/src/xorgproto --cross-file work/meson-android-arm64.ini --prefix="${SYSROOT}" -Dlegacy=false
+          ninja -C work/build/xorgproto -j"${JOBS}" install
+
+          fetch_git work/src/xcb-proto https://gitlab.freedesktop.org/xorg/proto/xcbproto.git "${XCBPROTO_SHA}"
+          (
+            cd work/src/xcb-proto
+            autoreconf -fi
+            am_cv_python_pythondir="${SYSROOT}/lib/python3/site-packages" \
+            am_cv_python_pyexecdir="${SYSROOT}/lib/python3/site-packages" \
+            ./configure --prefix="${SYSROOT}"
+            make install
+          )
+
+          fetch_git work/src/xtrans https://gitlab.freedesktop.org/xorg/lib/libxtrans.git "${XTRANS_SHA}"
+          git -C work/src/xtrans apply --check --include="Xtranssock.c" -p2 "${GITHUB_WORKSPACE}/patches/xtrans-xcb-tmpdir-unix-only.patch"
+          git -C work/src/xtrans apply --include="Xtranssock.c" -p2 "${GITHUB_WORKSPACE}/patches/xtrans-xcb-tmpdir-unix-only.patch"
+          grep -q 'getenv("TMPDIR")' work/src/xtrans/Xtranssock.c
+          (
+            cd work/src/xtrans
+            autoreconf -fi
+            ./configure --prefix="${SYSROOT}"
+            make install
+          )
+
+          fetch_git work/src/libXau https://gitlab.freedesktop.org/xorg/lib/libxau.git "${LIBXAU_SHA}"
+          build_autotools libXau work/src/libXau
+
+          fetch_git work/src/libxcb https://gitlab.freedesktop.org/xorg/lib/libxcb.git "${LIBXCB_SHA}"
+          git -C work/src/libxcb apply --check --include="src/xcb_util.c" -p2 "${GITHUB_WORKSPACE}/patches/xtrans-xcb-tmpdir-unix-only.patch"
+          git -C work/src/libxcb apply --include="src/xcb_util.c" -p2 "${GITHUB_WORKSPACE}/patches/xtrans-xcb-tmpdir-unix-only.patch"
+          grep -q 'getenv("TMPDIR")' work/src/libxcb/src/xcb_util.c
+          PYTHONPATH="${SYSROOT}/lib/python3/site-packages" \
+          build_autotools libxcb work/src/libxcb \
+            --disable-build-docs \
+            --disable-devel-docs \
+            --enable-dri2 \
+            --enable-dri3 \
+            --enable-glx \
+            --enable-present \
+            --enable-randr \
+            --enable-render \
+            --enable-shape \
+            --enable-shm \
+            --enable-sync \
+            --enable-xfixes \
+            --enable-xinput \
+            --disable-composite \
+            --disable-damage \
+            --disable-dbe \
+            --disable-dpms \
+            --disable-ge \
+            --disable-record \
+            --disable-resource \
+            --disable-screensaver \
+            --disable-selinux \
+            --disable-xevie \
+            --disable-xfree86-dri \
+            --disable-xinerama \
+            --disable-xkb \
+            --disable-xprint \
+            --disable-xtest \
+            --disable-xv \
+            --disable-xvmc
+
+          fetch_git work/src/libxshmfence https://gitlab.freedesktop.org/xorg/lib/libxshmfence.git "${LIBXSHMFENCE_SHA}"
+          build_autotools libxshmfence work/src/libxshmfence --disable-futex
+
+          fetch_git work/src/libX11 https://gitlab.freedesktop.org/xorg/lib/libx11.git "${LIBX11_SHA}"
+          CFLAGS="${CFLAGS} -include sys/ioctl.h" \
+          CC_FOR_BUILD=gcc \
+          ac_cv_path_RAWCPP=/usr/bin/cpp \
+          build_autotools libX11 work/src/libX11 \
+            --disable-tcp-transport \
+            --disable-ipv6 \
+            --enable-unix-transport \
+            --enable-malloc0returnsnull \
+            --disable-specs \
+            --disable-loadable-i18n
+
+          fetch_git work/src/libXext https://gitlab.freedesktop.org/xorg/lib/libxext.git "${LIBXEXT_SHA}"
+          build_autotools libXext work/src/libXext --enable-malloc0returnsnull --disable-specs
+
+          fetch_git work/src/libXfixes https://gitlab.freedesktop.org/xorg/lib/libxfixes.git "${LIBXFIXES_SHA}"
+          build_autotools libXfixes work/src/libXfixes
+
+          fetch_git work/src/libXrender https://gitlab.freedesktop.org/xorg/lib/libxrender.git "${LIBXRENDER_SHA}"
+          build_autotools libXrender work/src/libXrender --enable-malloc0returnsnull
+
+          fetch_git work/src/libXrandr https://gitlab.freedesktop.org/xorg/lib/libxrandr.git "${LIBXRANDR_SHA}"
+          build_autotools libXrandr work/src/libXrandr --enable-malloc0returnsnull
+
+          fetch_git work/src/libXcursor https://gitlab.freedesktop.org/xorg/lib/libxcursor.git "${LIBXCURSOR_SHA}"
+          build_autotools libXcursor work/src/libXcursor
+
+          fetch_git work/src/libXi https://gitlab.freedesktop.org/xorg/lib/libxi.git "${LIBXI_SHA}"
+          build_autotools libXi work/src/libXi --enable-malloc0returnsnull --disable-docs --disable-specs
+
+          fetch_git work/src/libXcomposite https://gitlab.freedesktop.org/xorg/lib/libxcomposite.git "${LIBXCOMPOSITE_SHA}"
+          build_autotools libXcomposite work/src/libXcomposite --disable-docs
+
+          fetch_git work/src/libXxf86vm https://gitlab.freedesktop.org/xorg/lib/libxxf86vm.git "${LIBXXF86VM_SHA}"
+          build_autotools libXxf86vm work/src/libXxf86vm --enable-malloc0returnsnull
+
+      - name: Build libdrm, libandroid-sysvshm, Vulkan-Headers, and Khronos Vulkan-Loader
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          export CC="${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang"
+          export CXX="${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++"
+          export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
+          export PKG_CONFIG_PATH=""
+
+          fetch_git() {
+            local dir="$1"
+            local url="$2"
+            local sha="$3"
+            mkdir -p "${dir}"
+            git -C "${dir}" init
+            git -C "${dir}" remote add origin "${url}"
+            git -C "${dir}" fetch --depth 1 origin "${sha}"
+            git -C "${dir}" checkout --detach FETCH_HEAD
+            test "$(git -C "${dir}" rev-parse HEAD)" = "${sha}"
+          }
+
+          fetch_git work/src/libdrm https://gitlab.freedesktop.org/mesa/drm.git "${LIBDRM_SHA}"
+          meson setup work/build/libdrm work/src/libdrm --cross-file work/meson-android-arm64.ini \
+            --prefix="${SYSROOT}" --libdir=lib -Dbuildtype=release -Ddefault_library=both \
+            -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled -Dnouveau=disabled -Dvmwgfx=disabled \
+            -Domap=disabled -Dexynos=disabled -Dfreedreno=disabled -Dtegra=disabled -Dvc4=disabled \
+            -Detnaviv=disabled -Dcairo-tests=disabled -Dman-pages=disabled -Dvalgrind=disabled \
+            -Dtests=false -Dudev=false
+          ninja -C work/build/libdrm -j"${JOBS}" install
+
+          mkdir -p "${SYSROOT}/include/sys"
+          cp "${GITHUB_WORKSPACE}/src/android_sysvshm/sys/shm.h" "${SYSROOT}/include/sys/shm.h"
+          "${CC}" -Wall -Wextra -Werror -std=gnu11 -O2 -fPIC -shared \
+            -I"${GITHUB_WORKSPACE}/src/android_sysvshm" \
+            -Wl,-soname,libandroid-sysvshm.so -Wl,-z,max-page-size=16384 \
+            -o "${SYSROOT}/lib/libandroid-sysvshm.so" \
+            "${GITHUB_WORKSPACE}/src/android_sysvshm/android_sysvshm.c"
+          cat > "${SYSROOT}/lib/pkgconfig/android-sysvshm.pc" <<EOF
+          prefix=${SYSROOT}
+          libdir=\${prefix}/lib
+          includedir=\${prefix}/include
+          Name: android-sysvshm
+          Description: Android AF_UNIX SysV SHM client
+          Version: 1.0.0
+          Libs: -L\${libdir} -landroid-sysvshm
+          Cflags: -I\${includedir}
+          EOF
+
+          fetch_git work/src/vulkan-headers https://github.com/KhronosGroup/Vulkan-Headers.git "${VULKAN_HEADERS_SHA}"
+          cmake -S work/src/vulkan-headers -B work/build/vulkan-headers -G Ninja \
+            -DCMAKE_INSTALL_PREFIX="${SYSROOT}"
+          cmake --build work/build/vulkan-headers --target install
+
+          fetch_git work/src/vulkan-loader https://github.com/KhronosGroup/Vulkan-Loader.git "${VULKAN_LOADER_SHA}"
+          cmake -S work/src/vulkan-loader -B work/build/vulkan-loader -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/work/cmake-bionic-linux-arm64.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${SYSROOT}" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_C_FLAGS="-O2 -fPIC -Wno-typedef-redefinition -DVK_USE_PLATFORM_ANDROID_KHR -I${SYSROOT}/include" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-L${SYSROOT}/lib -Wl,-z,max-page-size=16384" \
+            -DVULKAN_HEADERS_INSTALL_DIR="${SYSROOT}" \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DBUILD_TESTS=OFF \
+            -DENABLE_WERROR=OFF \
+            -DBUILD_WSI_XCB_SUPPORT=ON \
+            -DBUILD_WSI_XLIB_SUPPORT=ON \
+            -DBUILD_WSI_XLIB_XRANDR_SUPPORT=ON \
+            -DBUILD_WSI_WAYLAND_SUPPORT=OFF \
+            -DBUILD_WSI_DIRECTFB_SUPPORT=OFF \
+            -DFALLBACK_CONFIG_DIRS=/nonexistent \
+            -DFALLBACK_DATA_DIRS=/nonexistent \
+            -DSYSCONFDIR=/nonexistent
+          cmake --build work/build/vulkan-loader -j"${JOBS}"
+          cmake --install work/build/vulkan-loader
+
+      - name: Build alsa-lib, pcm_aaudio, expat, libpng, freetype, and fontconfig
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          export CC="${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang"
+          export CXX="${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang++"
+          export AR="${NDK_BIN}/llvm-ar"
+          export RANLIB="${NDK_BIN}/llvm-ranlib"
+          export STRIP="${NDK_BIN}/llvm-strip"
+          export CFLAGS="-O2 -fPIC -I${SYSROOT}/include"
+          export CXXFLAGS="-O2 -fPIC -I${SYSROOT}/include"
+          export LDFLAGS="-L${SYSROOT}/lib -Wl,-z,max-page-size=16384"
+          export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
+          export PKG_CONFIG_PATH=""
+
+          fetch_git() {
+            local dir="$1"
+            local url="$2"
+            local sha="$3"
+            mkdir -p "${dir}"
+            git -C "${dir}" init
+            git -C "${dir}" remote add origin "${url}"
+            git -C "${dir}" fetch --depth 1 origin "${sha}"
+            git -C "${dir}" checkout --detach FETCH_HEAD
+            test "$(git -C "${dir}" rev-parse HEAD)" = "${sha}"
+          }
+
+          curl -fSL -o "work/src/alsa-lib-${ALSA_LIB_VER}.tar.bz2" "https://www.alsa-project.org/files/pub/lib/alsa-lib-${ALSA_LIB_VER}.tar.bz2"
+          echo "${ALSA_LIB_SHA256}  work/src/alsa-lib-${ALSA_LIB_VER}.tar.bz2" | sha256sum -c -
+          tar -C work/src -xjf "work/src/alsa-lib-${ALSA_LIB_VER}.tar.bz2"
+          mkdir -p work/build/alsa-lib
+          (
+            cd work/build/alsa-lib
+            "${GITHUB_WORKSPACE}/work/src/alsa-lib-${ALSA_LIB_VER}/configure" \
+              --host=aarch64-linux-android \
+              --prefix="${SYSROOT}" \
+              --disable-static \
+              --enable-shared \
+              --with-versioned=no \
+              --disable-python \
+              --disable-ucm \
+              --disable-topology \
+              --disable-alisp \
+              --disable-hwdep \
+              --disable-aload \
+              --with-pcm-plugins="copy linear route plug rate null hooks asym softvol extplug ioplug mmap_emul" \
+              --with-ctl-plugins="ext"
+            make -j"${JOBS}"
+            make install
+          )
+
+          fetch_git work/src/panvk-audio https://github.com/zenithblue-oss/panvk-kbase-android.git "${PANVK_REPO_SHA}"
+          PCM_AAUDIO="work/src/panvk-audio/apps/panvk-launcher/runtimes/audio/pcm_aaudio.c"
+          echo "${PCM_AAUDIO_SHA256}  ${PCM_AAUDIO}" | sha256sum -c -
+          mkdir -p "${SYSROOT}/lib/alsa-lib"
+          "${CC}" ${CFLAGS} -DPIC -shared -Wall -Wextra -Werror \
+            -Wl,-soname,libasound_module_pcm_aaudio.so \
+            -o "${SYSROOT}/lib/alsa-lib/libasound_module_pcm_aaudio.so" \
+            "${PCM_AAUDIO}" \
+            ${LDFLAGS} -lasound -laaudio -llog
+
+          fetch_git work/src/libexpat https://github.com/libexpat/libexpat.git "${LIBEXPAT_SHA}"
+          cmake -S work/src/libexpat/expat -B work/build/libexpat -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/work/cmake-bionic-linux-arm64.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${SYSROOT}" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_C_FLAGS="-O2 -fPIC" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" \
+            -DEXPAT_SHARED_LIBS=ON \
+            -DEXPAT_BUILD_TOOLS=OFF \
+            -DEXPAT_BUILD_EXAMPLES=OFF \
+            -DEXPAT_BUILD_TESTS=OFF \
+            -DEXPAT_BUILD_DOCS=OFF
+          cmake --build work/build/libexpat -j"${JOBS}"
+          cmake --install work/build/libexpat
+
+          fetch_git work/src/libpng https://github.com/pnggroup/libpng.git "${LIBPNG_SHA}"
+          cmake -S work/src/libpng -B work/build/libpng -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/work/cmake-bionic-linux-arm64.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${SYSROOT}" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_C_FLAGS="-O2 -fPIC" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" \
+            -DZLIB_INCLUDE_DIR="${NDK_SYSROOT}/usr/include" \
+            -DZLIB_LIBRARY="${NDK_SYSROOT}/usr/lib/aarch64-linux-android/${ANDROID_API}/libz.so" \
+            -DPNG_SHARED=ON \
+            -DPNG_STATIC=OFF \
+            -DPNG_TESTS=OFF \
+            -DPNG_TOOLS=OFF \
+            -DPNG_ARM_NEON=on
+          cmake --build work/build/libpng -j"${JOBS}"
+          cmake --install work/build/libpng
+
+          fetch_git work/src/freetype https://gitlab.freedesktop.org/freetype/freetype.git "${FREETYPE_SHA}"
+          meson setup work/build/freetype work/src/freetype --cross-file work/meson-android-arm64.ini \
+            --prefix="${SYSROOT}" --libdir=lib -Dbuildtype=release -Ddefault_library=shared \
+            -Dzlib=system -Dpng=enabled -Dbzip2=disabled -Dbrotli=disabled -Dharfbuzz=disabled -Dtests=disabled
+          ninja -C work/build/freetype -j"${JOBS}" install
+
+          fetch_git work/src/fontconfig https://gitlab.freedesktop.org/fontconfig/fontconfig.git "${FONTCONFIG_SHA}"
+          meson setup work/build/fontconfig work/src/fontconfig --cross-file work/meson-android-arm64.ini \
+            --prefix="${SYSROOT}" --libdir=lib -Dbuildtype=release -Ddefault_library=shared \
+            -Ddoc=disabled -Dtests=disabled -Dtools=disabled -Dcache-build=disabled -Dnls=disabled \
+            -Diconv=disabled -Dxml-backend=expat -Ddefault-fonts-dirs="['/system/fonts']"
+          ninja -C work/build/fontconfig -j"${JOBS}" install
+
+      - name: Stage flattened jniLibs, generate soname-map.json, rewrite pc files, and verify ELFs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "${SYSROOT}" "${GITHUB_WORKSPACE}/work/stage-jni" "${GITHUB_WORKSPACE}/work/stage-dev" "${NDK_BIN}/llvm-strip" "${GITHUB_WORKSPACE}/configs" <<'PY'
+          import json
+          import os
+          import re
+          import shutil
+          import struct
+          import subprocess
+          import sys
+
+          sysroot, stage_jni, stage_dev, strip_bin, configs_dir = sys.argv[1:6]
+          jni_dir = os.path.join(stage_jni, "jniLibs", "arm64-v8a")
+          cfg_out = os.path.join(stage_jni, "configs")
+          os.makedirs(jni_dir, exist_ok=True)
+          os.makedirs(cfg_out, exist_ok=True)
+
+          lib_specs = [
+              ("libvulkan.so", "libvulkan_khronos.so", ["libvulkan.so.1", "libvulkan.so"]),
+              ("libasound.so", "libasound_2.so", ["libasound.so.2", "libasound.so"]),
+              ("alsa-lib/libasound_module_pcm_aaudio.so", "libasound_module_pcm_aaudio.so", ["alsa-lib/libasound_module_pcm_aaudio.so", "libasound_module_pcm_aaudio.so"]),
+              ("libandroid-sysvshm.so", "libandroid-sysvshm.so", ["libandroid-sysvshm.so"]),
+              ("libXau.so", "libXau_6.so", ["libXau.so.6", "libXau.so"]),
+              ("libxcb.so", "libxcb_1.so", ["libxcb.so.1", "libxcb.so"]),
+              ("libxcb-dri2.so", "libxcb-dri2_0.so", ["libxcb-dri2.so.0", "libxcb-dri2.so"]),
+              ("libxcb-dri3.so", "libxcb-dri3_0.so", ["libxcb-dri3.so.0", "libxcb-dri3.so"]),
+              ("libxcb-glx.so", "libxcb-glx_0.so", ["libxcb-glx.so.0", "libxcb-glx.so"]),
+              ("libxcb-present.so", "libxcb-present_0.so", ["libxcb-present.so.0", "libxcb-present.so"]),
+              ("libxcb-randr.so", "libxcb-randr_0.so", ["libxcb-randr.so.0", "libxcb-randr.so"]),
+              ("libxcb-render.so", "libxcb-render_0.so", ["libxcb-render.so.0", "libxcb-render.so"]),
+              ("libxcb-shape.so", "libxcb-shape_0.so", ["libxcb-shape.so.0", "libxcb-shape.so"]),
+              ("libxcb-shm.so", "libxcb-shm_0.so", ["libxcb-shm.so.0", "libxcb-shm.so"]),
+              ("libxcb-sync.so", "libxcb-sync_1.so", ["libxcb-sync.so.1", "libxcb-sync.so"]),
+              ("libxcb-xfixes.so", "libxcb-xfixes_0.so", ["libxcb-xfixes.so.0", "libxcb-xfixes.so"]),
+              ("libxcb-xinput.so", "libxcb-xinput_0.so", ["libxcb-xinput.so.0", "libxcb-xinput.so"]),
+              ("libxshmfence.so", "libxshmfence_1.so", ["libxshmfence.so.1", "libxshmfence.so"]),
+              ("libX11.so", "libX11_6.so", ["libX11.so.6", "libX11.so"]),
+              ("libX11-xcb.so", "libX11-xcb_1.so", ["libX11-xcb.so.1", "libX11-xcb.so"]),
+              ("libXext.so", "libXext_6.so", ["libXext.so.6", "libXext.so"]),
+              ("libXfixes.so", "libXfixes_3.so", ["libXfixes.so.3", "libXfixes.so"]),
+              ("libXrender.so", "libXrender_1.so", ["libXrender.so.1", "libXrender.so"]),
+              ("libXrandr.so", "libXrandr_2.so", ["libXrandr.so.2", "libXrandr.so"]),
+              ("libXcursor.so", "libXcursor_1.so", ["libXcursor.so.1", "libXcursor.so"]),
+              ("libXi.so", "libXi_6.so", ["libXi.so.6", "libXi.so"]),
+              ("libXcomposite.so", "libXcomposite_1.so", ["libXcomposite.so.1", "libXcomposite.so"]),
+              ("libXxf86vm.so", "libXxf86vm_1.so", ["libXxf86vm.so.1", "libXxf86vm.so"]),
+              ("libdrm.so", "libdrm_2.so", ["libdrm.so.2", "libdrm.so"]),
+              ("libexpat.so", "libexpat_1.so", ["libexpat.so.1", "libexpat.so"]),
+              ("libpng16.so", "libpng16_16.so", ["libpng16.so.16", "libpng16.so", "libpng.so"]),
+              ("libfreetype.so", "libfreetype_6.so", ["libfreetype.so.6", "libfreetype.so"]),
+              ("libfontconfig.so", "libfontconfig_1.so", ["libfontconfig.so.1", "libfontconfig.so"]),
+          ]
+
+          android_system_libs = {
+              "libc.so",
+              "libdl.so",
+              "libm.so",
+              "libz.so",
+              "liblog.so",
+              "libaaudio.so",
+              "libnativewindow.so",
+              "libsync.so",
+              "libandroid.so",
+          }
+
+          soname_map = {}
+          all_needed = {}
+
+          for rel_src, jni_name, aliases in lib_specs:
+              assert jni_name.startswith("lib") and jni_name.endswith(".so"), jni_name
+              src_path = os.path.realpath(os.path.join(sysroot, "lib", rel_src))
+              assert os.path.isfile(src_path), f"missing built library {rel_src} ({src_path})"
+              dst_path = os.path.join(jni_dir, jni_name)
+              shutil.copy2(src_path, dst_path)
+              subprocess.check_call([strip_bin, dst_path])
+
+              data = open(dst_path, "rb").read()
+              assert data[:4] == b"\x7fELF" and data[4] == 2 and data[5] == 1, jni_name
+              e_type, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<HHIQQQIHHH", data, 16)
+              assert e_type == 3 and e_machine == 183, f"{jni_name}: e_type={e_type} e_machine={e_machine}"
+              loads = 0
+              for i in range(e_phnum):
+                  p_type, _, _, _, _, _, _, p_align = struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
+                  if p_type == 1:
+                      loads += 1
+                      assert p_align >= 0x4000, f"{jni_name} PT_LOAD align {hex(p_align)} < 0x4000"
+              assert loads > 0, jni_name
+
+              dyn = subprocess.check_output(["readelf", "-d", dst_path], text=True)
+              needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn)
+              for bad in ("libc.so.6", "ld-linux", "libc++_shared.so"):
+                  assert not any(bad in n for n in needed), f"{jni_name} forbidden dep {needed}"
+              all_needed[jni_name] = needed
+
+              soname_m = re.search(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", dyn)
+              if soname_m:
+                  actual_soname = soname_m.group(1)
+                  soname_map[actual_soname] = jni_name
+              for alias in aliases:
+                  soname_map[alias] = jni_name
+
+          for jni_name, needed in all_needed.items():
+              for dep in needed:
+                  assert dep in android_system_libs or dep in soname_map, f"{jni_name} unresolved dep {dep}"
+
+          vk_path = os.path.join(jni_dir, "libvulkan_khronos.so")
+          vk_dyn = subprocess.check_output(["readelf", "-d", vk_path], text=True)
+          assert "Library soname: [libvulkan.so.1]" in vk_dyn, vk_dyn
+          vk_syms = subprocess.check_output(["nm", "-D", "--defined-only", vk_path], text=True)
+          for sym in ("vkCreateInstance", "vkCreateXcbSurfaceKHR", "vkCreateXlibSurfaceKHR", "vkCreateAndroidSurfaceKHR"):
+              assert re.search(rf"\b{re.escape(sym)}\b", vk_syms), f"Vulkan-Loader missing {sym}"
+
+          xcb_bytes = open(os.path.join(jni_dir, "libxcb_1.so"), "rb").read()
+          assert b"TMPDIR" in xcb_bytes and b"/.X11-unix/X" in xcb_bytes, "libxcb missing TMPDIR socket patch"
+          assert b"/tmp/.X11-unix/X" not in xcb_bytes, "libxcb still contains /tmp/.X11-unix/X"
+
+          x11_bytes = open(os.path.join(jni_dir, "libX11_6.so"), "rb").read()
+          assert b"TMPDIR" in x11_bytes, "libX11 missing TMPDIR xtrans patch"
+
+          with open(os.path.join(stage_jni, "soname-map.json"), "w", encoding="utf-8", newline="\n") as f:
+              json.dump(dict(sorted(soname_map.items())), f, indent=2)
+              f.write("\n")
+
+          shutil.copy2(os.path.join(configs_dir, "alsa.conf"), os.path.join(cfg_out, "alsa.conf"))
+          shutil.copy2(os.path.join(configs_dir, "fonts.conf"), os.path.join(cfg_out, "fonts.conf"))
+
+          if os.path.exists(stage_dev):
+              shutil.rmtree(stage_dev)
+          os.makedirs(stage_dev)
+          for sub in ("include", "lib", "share"):
+              src_sub = os.path.join(sysroot, sub)
+              if os.path.isdir(src_sub):
+                  shutil.copytree(src_sub, os.path.join(stage_dev, sub), symlinks=True)
+
+          for root, _, files in os.walk(stage_dev):
+              for fn in files:
+                  fp = os.path.join(root, fn)
+                  if fn.endswith(".la"):
+                      os.remove(fp)
+                  elif fn.endswith(".pc"):
+                      txt = open(fp, "r", encoding="utf-8").read()
+                      txt = txt.replace(sysroot, "${pcfiledir}/../..")
+                      with open(fp, "w", encoding="utf-8", newline="\n") as out:
+                          out.write(txt)
+
+          dev_lib = os.path.join(stage_dev, "lib")
+          for rel_src, _, aliases in lib_specs:
+              if "/" in rel_src:
+                  continue
+              target = os.path.basename(os.path.realpath(os.path.join(sysroot, "lib", rel_src)))
+              for alias in aliases:
+                  if "/" in alias:
+                      continue
+                  link_path = os.path.join(dev_lib, alias)
+                  if not os.path.lexists(link_path):
+                      os.symlink(target, link_path)
+
+          print(f"SYSLIBS GATE PASS: {len(lib_specs)} libraries, {len(soname_map)} SONAME mappings")
+          PY
+
+      - name: Package jniLibs runtime, dev sysroot, and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk usage after build:"
+          df -h
+          tar -C work/stage-jni --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | zstd -19 -T0 -q -f -o artifacts/bionic-syslibs-jni-arm64.tar.zst
+          tar -C work/stage-dev --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | zstd -19 -T0 -q -f -o artifacts/bionic-sysroot-dev-arm64.tar.zst
+          cd artifacts
+          sha256sum bionic-syslibs-jni-arm64.tar.zst bionic-sysroot-dev-arm64.tar.zst > SHA256SUMS-syslibs.txt
+          cat SHA256SUMS-syslibs.txt
+          sha256sum -c SHA256SUMS-syslibs.txt
+
+      - name: Upload Bionic syslibs and dev sysroot artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bionic-syslibs-arm64
+          path: |
+            artifacts/bionic-syslibs-jni-arm64.tar.zst
+            artifacts/bionic-sysroot-dev-arm64.tar.zst
+            artifacts/SHA256SUMS-syslibs.txt
+          retention-days: 7
+          if-no-files-found: error

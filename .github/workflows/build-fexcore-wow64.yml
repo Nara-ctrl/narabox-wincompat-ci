@@ -1,0 +1,169 @@
+name: Build FEXCore ARM64EC and WoW64 PE DLLs
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_box64_fallback:
+        description: Also build Box64 wowbox64.dll 32-bit fallback
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-fexcore-wow64:
+    name: Build FEXCore 2609.1 Windows PE DLLs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      FEX_COMMIT_SHA: 9fbdc00bd6401aff3b32d79e78ff98b8a13e4dcf
+      BOX64_COMMIT_SHA: 2f47bdff3ae9b3b7fb462fea0579cd3e87551e75
+      LLVM_MINGW_VER: "20260922"
+      LLVM_MINGW_SHA256: bb7bb7654b33d5aa8712acb837c963b2e0c56352560c76105270a3268c665c21
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Disk usage before cleanup:"
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/.ghcup /usr/local/lib/android
+          echo "Disk usage after cleanup:"
+          df -h
+
+      - name: Install host build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git \
+            curl \
+            ca-certificates \
+            cmake \
+            ninja-build \
+            python3 \
+            zstd \
+            xz-utils \
+            file
+
+      - name: Download and verify pinned llvm-mingw toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/toolchain artifacts
+          TAR="llvm-mingw-${LLVM_MINGW_VER}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          curl -fSL -o "work/${TAR}" "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VER}/${TAR}"
+          echo "${LLVM_MINGW_SHA256}  work/${TAR}" | sha256sum -c -
+          tar -C work/toolchain -xJf "work/${TAR}"
+          rm -f "work/${TAR}"
+          MINGW_BIN="${GITHUB_WORKSPACE}/work/toolchain/llvm-mingw-${LLVM_MINGW_VER}-ucrt-ubuntu-22.04-x86_64/bin"
+          test -x "${MINGW_BIN}/arm64ec-w64-mingw32-clang++"
+          test -x "${MINGW_BIN}/aarch64-w64-mingw32-clang++"
+          echo "MINGW_BIN=${MINGW_BIN}" >> "${GITHUB_ENV}"
+
+      - name: Fetch pinned FEX sources and build ARM64EC and WoW64 DLLs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="${MINGW_BIN}:${PATH}"
+          JOBS="$(nproc)"
+          mkdir -p work/fex-src work/pkg/system32
+          git -C work/fex-src init
+          git -C work/fex-src remote add origin https://github.com/FEX-Emu/FEX.git
+          git -C work/fex-src fetch --depth 1 origin "${FEX_COMMIT_SHA}"
+          git -C work/fex-src checkout --detach FETCH_HEAD
+          test "$(git -C work/fex-src rev-parse HEAD)" = "${FEX_COMMIT_SHA}"
+          SUBS="$(git -C work/fex-src config -f .gitmodules --get-regexp 'submodule\..*\.path' | awk '{print $2}' | grep -v -e '^External/fex-.*-bins$' -e '^External/Catch2$')"
+          git -C work/fex-src submodule update --init --depth 1 ${SUBS}
+
+          for TARGET_MODE in arm64ec wow64; do
+            if [ "${TARGET_MODE}" = "wow64" ]; then
+              MINGW_CC="aarch64"
+            else
+              MINGW_CC="arm64ec"
+            fi
+            BUILD_DIR="work/fex-build-${TARGET_MODE}"
+            INST_DIR="work/fex-install-${TARGET_MODE}"
+            cmake -S work/fex-src -B "${BUILD_DIR}" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/work/fex-src/Data/CMake/toolchain_mingw.cmake" \
+              -DMINGW_TRIPLE="${MINGW_CC}-w64-mingw32" \
+              -DCMAKE_INSTALL_LIBDIR=lib/wine/aarch64-windows \
+              -DCMAKE_INSTALL_PREFIX=/usr \
+              -DENABLE_LTO=False \
+              -DENABLE_ASSERTIONS=False \
+              -DENABLE_JEMALLOC_GLIBC_ALLOC=False \
+              -DBUILD_TESTING=False \
+              -DTUNE_ARCH=generic \
+              -DTUNE_CPU=none \
+              -DRANGES_NATIVE=OFF
+            cmake --build "${BUILD_DIR}" -j"${JOBS}"
+            DESTDIR="${GITHUB_WORKSPACE}/${INST_DIR}" cmake --build "${BUILD_DIR}" -t install
+            cp "${INST_DIR}/usr/lib/wine/aarch64-windows/lib${TARGET_MODE}fex.dll" work/pkg/system32/
+          done
+
+      - name: Build optional Box64 wowbox64.dll fallback
+        if: ${{ inputs.build_box64_fallback == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="${MINGW_BIN}:${PATH}"
+          JOBS="$(nproc)"
+          mkdir -p work/box64-src
+          git -C work/box64-src init
+          git -C work/box64-src remote add origin https://github.com/ptitSeb/box64.git
+          git -C work/box64-src fetch --depth 1 origin "${BOX64_COMMIT_SHA}"
+          git -C work/box64-src checkout --detach FETCH_HEAD
+          test "$(git -C work/box64-src rev-parse HEAD)" = "${BOX64_COMMIT_SHA}"
+          cmake -S work/box64-src -B work/box64-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=aarch64-w64-mingw32-clang \
+            -DWOW64=1 \
+            -DARM_DYNAREC=1 \
+            -DNOBOX64=1
+          cmake --build work/box64-build --target wowbox64 -j"${JOBS}"
+          cp work/box64-build/wowbox64-prefix/src/wowbox64-build/wowbox64.dll work/pkg/system32/wowbox64.dll
+
+      - name: Verify PE32+ headers and package artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="${MINGW_BIN}:${PATH}"
+          echo "Disk usage after build:"
+          df -h
+          for DLL_NAME in libarm64ecfex.dll libwow64fex.dll; do
+            DLL="work/pkg/system32/${DLL_NAME}"
+            test -s "${DLL}"
+            file "${DLL}" | grep -F "PE32+"
+            llvm-readobj --file-header "${DLL}"
+          done
+          llvm-readobj --file-header work/pkg/system32/libwow64fex.dll | grep -E "IMAGE_FILE_MACHINE_ARM64|ARM64"
+          llvm-readobj --coff-load-config work/pkg/system32/libarm64ecfex.dll | grep -E "CHPEMetadataPointer|CHPE"
+          if [ -f work/pkg/system32/wowbox64.dll ]; then
+            test -s work/pkg/system32/wowbox64.dll
+            file work/pkg/system32/wowbox64.dll | grep -F "PE32+"
+            llvm-readobj --file-header work/pkg/system32/wowbox64.dll | grep -E "IMAGE_FILE_MACHINE_ARM64|ARM64"
+          fi
+          tar -C work/pkg --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | zstd -19 -T0 -q -f -o artifacts/fexcore-wow64-pe.tar.zst
+          cd artifacts
+          sha256sum fexcore-wow64-pe.tar.zst > SHA256SUMS-fexcore.txt
+          cat SHA256SUMS-fexcore.txt
+          sha256sum -c SHA256SUMS-fexcore.txt
+
+      - name: Upload FEXCore PE artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fexcore-2609.1-pe
+          path: |
+            artifacts/fexcore-wow64-pe.tar.zst
+            artifacts/SHA256SUMS-fexcore.txt
+          retention-days: 7
+          if-no-files-found: error

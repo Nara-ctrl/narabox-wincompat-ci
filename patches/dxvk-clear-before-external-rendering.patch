@@ -1,0 +1,8 @@
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -206,4 +206,5 @@
++    endCurrentPass(false);
+     endCurrentCommands();
+     beginCurrentCommands();
+ 
+     return m_cmd;
