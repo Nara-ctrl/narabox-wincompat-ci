@@ -222,6 +222,7 @@ jobs:
             -Ddri-drivers-path=/mesa-zink/lib/dri
 
           grep -q -- '-DHAVE_OPENGL=1' work/build/mesa-zink/build.ninja
+          python3 -c 'import json, subprocess; opts = {o["name"]: o["value"] for o in json.loads(subprocess.check_output(["meson", "introspect", "--buildoptions", "work/build/mesa-zink"], text=True))}; assert opts.get("opengl") is True, opts.get("opengl"); assert opts.get("egl") == "enabled", opts.get("egl"); assert "zink" in opts.get("gallium-drivers", []), opts.get("gallium-drivers"); assert "x11" in opts.get("platforms", []), opts.get("platforms")'
           ninja -C work/build/mesa-zink -j"${JOBS}"
           DESTDIR="${GITHUB_WORKSPACE}/work/install" ninja -C work/build/mesa-zink install
           find work/install/mesa-zink/lib -maxdepth 3 -ls
@@ -347,10 +348,11 @@ jobs:
 
           egl_bytes = open(egl_path, "rb").read()
           for token in (
-              b"OpenGL ",
               b"EGL_KHR_create_context",
               b"EGL_KHR_create_context_no_error",
+              b"EGL_KHR_get_all_proc_addresses",
               b"EGL_KHR_no_config_context",
+              b"EGL_MESA_configless_context",
               b"EGL_EXT_platform_base",
               b"EGL_KHR_client_get_all_proc_addresses",
               b"EGL_KHR_platform_x11",

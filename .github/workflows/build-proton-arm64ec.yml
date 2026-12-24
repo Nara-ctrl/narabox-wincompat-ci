@@ -296,6 +296,7 @@ jobs:
               --disable-win16 \
               --enable-nls \
               --disable-amd_ags_x64 \
+              --disable-lsteamclient \
               --enable-wineandroid_drv=no \
               --disable-tests \
               --with-alsa \
@@ -363,6 +364,7 @@ jobs:
             grep -q 'dlls/winealsa.drv/winealsa.so:' Makefile
             grep -q 'dlls/win32u/win32u.so:' Makefile
             grep -q 'dlls/ntdll/ntdll.so:' Makefile
+            ! grep -q 'lsteamclient/lsteamclient.so:' Makefile
 
             make -j"${JOBS}"
             make install -j"${JOBS}"
@@ -511,6 +513,7 @@ jobs:
           ):
               assert req_elf in staged_files, f"missing required Unix ELF {req_elf}"
               print(f"{req_elf} DT_NEEDED: {all_needed[req_elf]}")
+          assert "libwine_lsteamclient.so" not in staged_files, "libwine_lsteamclient.so must not be built"
 
           loader_syms = subprocess.check_output(["nm", "-D", "--defined-only", os.path.join(jni_dir, "libwine_loader.so")], text=True)
           for sym in ("wine_main_preload_info", "wine_r_debug"):
@@ -562,9 +565,7 @@ jobs:
                       os.remove(fp)
                       continue
                   if fn.lower().endswith(pe_strip_exts):
-                      r = subprocess.run([strip_bin, "--strip-all", fp], capture_output=True)
-                      if r.returncode != 0:
-                          subprocess.run([strip_bin, "--strip-debug", fp], capture_output=True)
+                      subprocess.run([strip_bin, "--strip-debug", fp], capture_output=True)
 
           subprocess.check_call([
               "tar", "--no-same-owner", "-xJf",
@@ -577,13 +578,24 @@ jobs:
               "-C", os.path.join(stage_pe, "lib", "wine", "i386-windows"),
           ])
 
+          def assert_valid_pe_dll(path, expected_magic):
+              assert os.path.isfile(path) and os.path.getsize(path) > 0, f"missing PE DLL {path}"
+              pe = open(path, "rb").read()
+              assert pe[:2] == b"MZ" and len(pe) >= 0x40, f"invalid DOS header {path}"
+              pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
+              assert pe[pe_off:pe_off + 4] == b"PE\x00\x00", f"invalid PE signature {path}"
+              opt_off = pe_off + 24
+              opt_magic = struct.unpack_from("<H", pe, opt_off)[0]
+              assert opt_magic == expected_magic, f"{path}: expected PE magic {hex(expected_magic)}, got {hex(opt_magic)}"
+              dd_off = opt_off + (96 if opt_magic == 0x10B else 112)
+              export_rva, export_size = struct.unpack_from("<II", pe, dd_off)
+              assert export_rva > 0 and export_size > 0, f"{path}: missing export directory"
+
           for dll in ("msvcr110.dll", "msvcp140.dll", "vcruntime140.dll", "ucrtbase.dll", "opengl32.dll"):
-              p = os.path.join(stage_pe, "lib", "wine", "i386-windows", dll)
-              assert os.path.isfile(p) and os.path.getsize(p) > 0, f"missing i386-windows/{dll}"
+              assert_valid_pe_dll(os.path.join(stage_pe, "lib", "wine", "i386-windows", dll), 0x10B)
 
           for dll in ("ntdll.dll", "kernel32.dll", "vulkan-1.dll"):
-              p = os.path.join(stage_pe, "lib", "wine", "aarch64-windows", dll)
-              assert os.path.isfile(p) and os.path.getsize(p) > 0, f"missing aarch64-windows/{dll}"
+              assert_valid_pe_dll(os.path.join(stage_pe, "lib", "wine", "aarch64-windows", dll), 0x20B)
 
           for nls in ("l_intl.nls", "locale.nls"):
               p = os.path.join(stage_pe, "share", "wine", "nls", nls)
