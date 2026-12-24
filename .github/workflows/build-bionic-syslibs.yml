@@ -626,7 +626,7 @@ jobs:
 
           x11_bytes = open(os.path.join(jni_dir, "libX11_6.so"), "rb").read()
           assert b"/tmp/.X11-unix/X" not in x11_bytes, "libX11 contains /tmp/.X11-unix/X"
-          assert "libxcb.so.1" in all_needed["libX11_6.so"], f"libX11 missing libxcb dep: {all_needed['libX11_6.so']}"
+          assert any(d in ("libxcb.so", "libxcb.so.1") for d in all_needed["libX11_6.so"]), f"libX11 missing libxcb dep: {all_needed['libX11_6.so']}"
 
           xtrans_sock = os.path.join(sysroot, "include", "X11", "Xtrans", "Xtranssock.c")
           assert os.path.isfile(xtrans_sock), f"missing installed {xtrans_sock}"
