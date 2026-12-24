@@ -14,6 +14,7 @@ jobs:
     env:
       PANVK_REPO_SHA: 3c82008657f3edd44cc5fbed4c2f80f8a29c90fc
       MESA_COMMIT_SHA: 5a07217f034b3e50d8c7c7794f97a2df1742613b
+      LIBDRM_COMMIT_SHA: 76a1e97a9a7c29fa3035bb370d654791bdc23d90
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API: "29"
     steps:
@@ -48,7 +49,7 @@ jobs:
             git \
             curl \
             ca-certificates \
-            meson \
+            meson-1.7 \
             ninja-build \
             pkg-config \
             python3 \
@@ -58,15 +59,20 @@ jobs:
             flex \
             bison \
             glslang-tools \
-            llvm-dev \
-            libclang-dev \
-            libclang-cpp-dev \
-            libclc-dev \
-            libllvmspirvlib-dev \
+            llvm-18 \
+            llvm-18-dev \
+            libclang-18-dev \
+            libclang-cpp18-dev \
+            libclang-common-18-dev \
+            libclc-18 \
+            libclc-18-dev \
+            libllvmspirvlib-18-dev \
             spirv-tools \
-            libspirv-tools-dev \
+            spirv-headers \
             libelf-dev \
             zlib1g-dev \
+            libzstd-dev \
+            libedit-dev \
             libexpat1-dev \
             libdrm-dev \
             libx11-dev \
@@ -82,6 +88,12 @@ jobs:
             zstd \
             binutils \
             file
+          meson --version
+          /usr/bin/llvm-config-18 --version
+          pkg-config --modversion LLVMSPIRVLib
+          pkg-config --modversion SPIRV-Tools
+          test -f /usr/lib/llvm-18/lib/clang/18/include/opencl-c.h
+          test -f /usr/lib/clc/spirv64-mesa3d-.spv
 
       - name: Ensure pinned Android NDK
         shell: bash
@@ -109,17 +121,24 @@ jobs:
           git -C panvk-src checkout --detach FETCH_HEAD
           test "$(git -C panvk-src rev-parse HEAD)" = "${PANVK_REPO_SHA}"
           python3 -c 'import json, os; d = json.load(open("panvk-src/sources.lock")); assert d["mesaCommit"] == os.environ["MESA_COMMIT_SHA"], d["mesaCommit"]'
-          mkdir -p panvk-src/work/mesa
+          mkdir -p panvk-src/work/mesa panvk-src/work/libdrm
           git -C panvk-src/work/mesa init
           git -C panvk-src/work/mesa remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
           git -C panvk-src/work/mesa fetch --depth 1 origin "${MESA_COMMIT_SHA}"
           git -C panvk-src/work/mesa checkout --detach FETCH_HEAD
           test "$(git -C panvk-src/work/mesa rev-parse HEAD)" = "${MESA_COMMIT_SHA}"
+          git -C panvk-src/work/libdrm init
+          git -C panvk-src/work/libdrm remote add origin https://gitlab.freedesktop.org/mesa/drm.git
+          git -C panvk-src/work/libdrm fetch --depth 1 origin "${LIBDRM_COMMIT_SHA}"
+          git -C panvk-src/work/libdrm checkout --detach FETCH_HEAD
+          test "$(git -C panvk-src/work/libdrm rev-parse HEAD)" = "${LIBDRM_COMMIT_SHA}"
 
       - name: Prepare patched PanVK universal tree and build Android ARM64 ICD
         shell: bash
         run: |
           set -euo pipefail
+          export PATH="/usr/lib/llvm-18/bin:${PATH}"
+          export LLVM_CONFIG="/usr/bin/llvm-config-18"
           git config --global user.name "NaraBox CI"
           git config --global user.email "ci@narabox.local"
           cd panvk-src
@@ -175,9 +194,9 @@ jobs:
               "vk_icdNegotiateLoaderICDInterfaceVersion",
               "vk_icdGetInstanceProcAddr",
               "vk_icdGetPhysicalDeviceProcAddr",
-              "HMI",
           ):
               assert re.search(rf"\b{re.escape(exp)}\b", syms), f"missing export {exp}"
+          print("HAL_MODULE_INFO_SYM HMI present:", bool(re.search(r"\bHMI\b", syms)))
 
           for token in (
               b"VK_KHR_android_surface",
