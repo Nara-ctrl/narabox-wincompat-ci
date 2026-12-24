@@ -89,6 +89,7 @@ jobs:
             binutils \
             file
           meson --version
+          test -x /usr/lib/llvm-18/bin/llvm-config
           /usr/bin/llvm-config-18 --version
           pkg-config --modversion LLVMSPIRVLib
           pkg-config --modversion SPIRV-Tools
@@ -142,6 +143,7 @@ jobs:
           git config --global user.name "NaraBox CI"
           git config --global user.email "ci@narabox.local"
           cd panvk-src
+          find scripts -type f -name '*.sh' -exec chmod +x {} +
           ./scripts/prepare-rc5-tree.sh --mesa "${PWD}/work/mesa"
           MESA="${PWD}/work/mesa" \
           ANDROID_API="${ANDROID_API}" \

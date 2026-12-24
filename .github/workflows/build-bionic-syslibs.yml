@@ -246,7 +246,6 @@ jobs:
           grep -q 'getenv("TMPDIR")' work/src/libxcb/src/xcb_util.c
           PYTHONPATH="${SYSROOT}/lib/python3/site-packages" \
           build_autotools libxcb work/src/libxcb \
-            --disable-build-docs \
             --disable-devel-docs \
             --enable-dri2 \
             --enable-dri3 \
@@ -281,6 +280,8 @@ jobs:
           build_autotools libxshmfence work/src/libxshmfence --disable-futex --with-shared-memory-dir=/tmp
 
           fetch_git work/src/libX11 https://gitlab.freedesktop.org/xorg/lib/libx11.git "${LIBX11_SHA}"
+          sed -i 's/XTHREADLIB=-lpthread/XTHREADLIB=""/' work/src/libX11/configure.ac
+          grep -q 'XTHREADLIB=""' work/src/libX11/configure.ac
           CFLAGS="${CFLAGS} -include sys/ioctl.h" \
           CC_FOR_BUILD=gcc \
           CPPFLAGS_FOR_BUILD="" \
@@ -292,7 +293,6 @@ jobs:
             --disable-ipv6 \
             --enable-unix-transport \
             --enable-malloc0returnsnull \
-            --disable-docs \
             --disable-specs \
             --disable-loadable-i18n
 
@@ -315,7 +315,7 @@ jobs:
           build_autotools libXi work/src/libXi --enable-malloc0returnsnull --disable-docs --disable-specs
 
           fetch_git work/src/libXcomposite https://gitlab.freedesktop.org/xorg/lib/libxcomposite.git "${LIBXCOMPOSITE_SHA}"
-          build_autotools libXcomposite work/src/libXcomposite --disable-docs
+          build_autotools libXcomposite work/src/libXcomposite
 
           fetch_git work/src/libXxf86vm https://gitlab.freedesktop.org/xorg/lib/libxxf86vm.git "${LIBXXF86VM_SHA}"
           build_autotools libXxf86vm work/src/libXxf86vm --enable-malloc0returnsnull
@@ -656,6 +656,7 @@ jobs:
                   elif fn.endswith(".pc"):
                       txt = open(fp, "r", encoding="utf-8").read()
                       txt = txt.replace(sysroot, "${pcfiledir}/../..")
+                      assert not re.search(r"(?:^|\s)-l(?:pthread|rt)\b", txt), f"{fp} leaks -lpthread/-lrt: {txt}"
                       with open(fp, "w", encoding="utf-8", newline="\n") as out:
                           out.write(txt)
 
