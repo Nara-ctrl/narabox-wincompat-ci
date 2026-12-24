@@ -1,0 +1,290 @@
+name: Build NaraBox XServer JNI Android ARM64 Library
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-xserver-jni:
+    name: Build Pure Bionic ARM64 XServer JNI Library
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ANDROID_NDK_VERSION: 29.0.14206865
+      ANDROID_API: "29"
+    steps:
+      - name: Checkout CI repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Ensure host tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v zstd >/dev/null 2>&1 || ! command -v readelf >/dev/null 2>&1 || ! command -v nm >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zstd binutils file
+          fi
+          python3 --version
+          readelf --version | head -n 1
+          zstd --version
+
+      - name: Ensure pinned Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          NDK_DIR="${ANDROID_SDK_DIR}/ndk/${ANDROID_NDK_VERSION}"
+          NDK_BIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ ! -x "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang" ]; then
+            SDKMANAGER="${ANDROID_SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+            test -x "${SDKMANAGER}"
+            (set +o pipefail; yes | "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" --licenses > /dev/null) || true
+            "${SDKMANAGER}" --sdk_root="${ANDROID_SDK_DIR}" "ndk;${ANDROID_NDK_VERSION}"
+          fi
+          test -x "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang"
+          test -x "${NDK_BIN}/llvm-strip"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "${GITHUB_ENV}"
+          echo "NDK_BIN=${NDK_BIN}" >> "${GITHUB_ENV}"
+
+      - name: Static audit of XServer JNI sources and contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "${GITHUB_WORKSPACE}/src/xserver_jni" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          src_dir = sys.argv[1]
+          contract_path = os.path.join(src_dir, "jni-contract.json")
+          with open(contract_path, "r", encoding="utf-8") as f:
+              contract = json.load(f)
+
+          assert contract.get("soname") == "libnarabox_xserver.so", contract.get("soname")
+          assert contract.get("package") == "com.narabox.wincompat.xserver", contract.get("package")
+          methods = contract.get("methods", [])
+          assert len(methods) > 0, "empty contract methods"
+
+          forbidden_net = (
+              "AF_INET",
+              "AF_INET6",
+              "SOCK_DGRAM",
+              "sockaddr_in",
+              "sockaddr_in6",
+              "getaddrinfo",
+              "freeaddrinfo",
+              "gethostbyname",
+              "inet_addr",
+              "inet_pton",
+              "inet_ntop",
+              "arpa/inet.h",
+              "netinet/in.h",
+              "netdb.h",
+          )
+          c_line_comment = chr(47) * 2
+          c_block_open = chr(47) + chr(42)
+          c_block_close = chr(42) + chr(47)
+
+          defined_in_c = {}
+          for fn in sorted(os.listdir(src_dir)):
+              full = os.path.join(src_dir, fn)
+              if not os.path.isfile(full):
+                  continue
+              raw = open(full, "rb").read()
+              assert not raw.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM found in {fn}"
+              assert b"\r" not in raw, f"CRLF found in {fn}"
+              text = raw.decode("utf-8")
+              for tok in forbidden_net:
+                  assert tok not in text, f"forbidden network token {tok} in {fn}"
+              if fn.endswith((".c", ".h")):
+                  assert c_line_comment not in text, f"line comment in {fn}"
+                  assert c_block_open not in text and c_block_close not in text, f"block comment in {fn}"
+                  for m in re.finditer(r"JNIEXPORT\s+\w+\s+JNICALL\s+(Java_[A-Za-z0-9_]+)\s*\(", text):
+                      sym = m.group(1)
+                      assert sym not in defined_in_c, f"duplicate JNIEXPORT {sym}"
+                      defined_in_c[sym] = fn
+
+          contract_syms = {}
+          for entry in methods:
+              sym = entry["symbol"]
+              assert sym.startswith("Java_com_narabox_wincompat_xserver_"), sym
+              assert entry["class_fqn"].startswith("com.narabox.wincompat.xserver."), entry["class_fqn"]
+              expected_sym = "Java_" + entry["class_fqn"].replace(".", "_") + "_" + entry["method"]
+              assert sym == expected_sym, f"symbol mismatch {sym} != {expected_sym}"
+              assert sym not in contract_syms, f"duplicate contract symbol {sym}"
+              contract_syms[sym] = entry["source"]
+
+          assert set(contract_syms.keys()) == set(defined_in_c.keys()), (
+              f"contract vs C mismatch: missing_in_c={sorted(set(contract_syms) - set(defined_in_c))}, "
+              f"extra_in_c={sorted(set(defined_in_c) - set(contract_syms))}"
+          )
+          for sym, src_name in contract_syms.items():
+              assert defined_in_c[sym] == src_name, f"{sym} declared in {defined_in_c[sym]}, contract says {src_name}"
+
+          print(f"STATIC AUDIT PASS: {len(contract_syms)} JNI symbols verified 1-to-1 across C sources and jni-contract.json")
+          PY
+
+      - name: Compile and strip libnarabox_xserver.so
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/stage/jniLibs/arm64-v8a artifacts
+          "${NDK_BIN}/aarch64-linux-android${ANDROID_API}-clang" \
+            -std=gnu11 \
+            -O2 \
+            -fPIC \
+            -fvisibility=hidden \
+            -Wall \
+            -Wextra \
+            -Werror \
+            -shared \
+            -Wl,-soname,libnarabox_xserver.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-z,relro \
+            -Wl,-z,now \
+            -Wl,-z,noexecstack \
+            -Wl,--as-needed \
+            -o work/stage/jniLibs/arm64-v8a/libnarabox_xserver.so \
+            src/xserver_jni/xconnector_epoll.c \
+            src/xserver_jni/sysvshared_memory.c \
+            src/xserver_jni/drawable.c \
+            src/xserver_jni/ahb_present.c \
+            -landroid \
+            -ljnigraphics \
+            -llog \
+            -lEGL \
+            -lGLESv2
+          "${NDK_BIN}/llvm-strip" --strip-unneeded work/stage/jniLibs/arm64-v8a/libnarabox_xserver.so
+          cp src/xserver_jni/jni-contract.json work/stage/jni-contract.json
+          ls -la work/stage/jniLibs/arm64-v8a/libnarabox_xserver.so work/stage/jni-contract.json
+
+      - name: Run ELF, 16KB alignment, Bionic ABI, JNI symbol, and zero-INET gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - \
+            "${GITHUB_WORKSPACE}/work/stage/jniLibs/arm64-v8a/libnarabox_xserver.so" \
+            "${GITHUB_WORKSPACE}/work/stage/jni-contract.json" <<'PY'
+          import json
+          import re
+          import struct
+          import subprocess
+          import sys
+
+          so_path, contract_path = sys.argv[1:3]
+          data = open(so_path, "rb").read()
+
+          assert data[:4] == b"\x7fELF", "not ELF"
+          assert data[4] == 2 and data[5] == 1, "not ELF64 LE"
+          e_type, e_machine, _, _, e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<HHIQQQIHHH", data, 16)
+          assert e_type == 3, f"expected ET_DYN (3), got {e_type}"
+          assert e_machine == 183, f"expected EM_AARCH64 (183), got {e_machine}"
+
+          load_count = 0
+          for i in range(e_phnum):
+              p_type, p_flags, _, _, _, _, _, p_align = struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
+              if p_type == 1:
+                  load_count += 1
+                  assert p_align >= 0x4000, f"PT_LOAD segment {i} align {hex(p_align)} < 0x4000"
+              elif p_type == 0x6474E551:
+                  assert (p_flags & 1) == 0, f"executable PT_GNU_STACK flags={hex(p_flags)}"
+          assert load_count > 0, "no PT_LOAD segments"
+
+          dyn = subprocess.check_output(["readelf", "-d", so_path], text=True)
+          soname_match = re.search(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", dyn)
+          assert soname_match and soname_match.group(1) == "libnarabox_xserver.so", f"bad soname: {soname_match}"
+
+          needed = re.findall(r"\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]", dyn)
+          print("DT_NEEDED:", needed)
+          allowed_needed = {
+              "libc.so",
+              "libdl.so",
+              "libm.so",
+              "liblog.so",
+              "libandroid.so",
+              "libjnigraphics.so",
+              "libEGL.so",
+              "libGLESv2.so",
+              "libGLESv3.so",
+          }
+          assert "libc.so" in needed, "missing Bionic libc.so"
+          for dep in needed:
+              assert dep in allowed_needed, f"forbidden DT_NEEDED: {dep}"
+          for bad in ("libc.so.6", "ld-linux", "libc++_shared.so", "libX11", "libxcb"):
+              assert not any(bad in dep for dep in needed), f"forbidden DT_NEEDED match {bad}: {needed}"
+
+          defined_out = subprocess.check_output(["nm", "-D", "--defined-only", so_path], text=True)
+          defined_syms = set()
+          for line in defined_out.splitlines():
+              parts = line.split()
+              if len(parts) >= 3:
+                  defined_syms.add(parts[2])
+
+          contract = json.load(open(contract_path, "r", encoding="utf-8"))
+          expected_syms = {m["symbol"] for m in contract["methods"]}
+          assert len(expected_syms) > 0, "no expected JNI symbols"
+          missing = sorted(expected_syms - defined_syms)
+          assert not missing, f"missing exported JNI symbols: {missing}"
+          exported_java = {s for s in defined_syms if s.startswith("Java_")}
+          extra_java = sorted(exported_java - expected_syms)
+          assert not extra_java, f"unexpected exported Java JNI symbols: {extra_java}"
+
+          all_dyn_out = subprocess.check_output(["nm", "-D", so_path], text=True)
+          all_dyn_syms = set()
+          for line in all_dyn_out.splitlines():
+              parts = line.split()
+              if len(parts) >= 2:
+                  all_dyn_syms.add(parts[-1].split("@")[0])
+
+          forbidden_syms = {
+              "getaddrinfo",
+              "freeaddrinfo",
+              "getnameinfo",
+              "gethostbyname",
+              "gethostbyaddr",
+              "inet_addr",
+              "inet_aton",
+              "inet_ntoa",
+              "inet_pton",
+              "inet_ntop",
+              "htons",
+              "ntohs",
+              "htonl",
+              "ntohl",
+          }
+          found_bad_syms = sorted(all_dyn_syms & forbidden_syms)
+          assert not found_bad_syms, f"forbidden network symbols in dynsym: {found_bad_syms}"
+
+          for bad_tok in (b"AF_INET", b"AF_INET6", b"sockaddr_in", b"getaddrinfo"):
+              assert bad_tok not in data, f"forbidden network token {bad_tok!r} in binary"
+
+          print(f"XSERVER-JNI GATE PASS: {so_path} ({len(data)} bytes, {load_count} 16KB PT_LOAD, {len(expected_syms)} JNI exports)")
+          PY
+
+      - name: Package XServer JNI archive and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -C work/stage --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - \
+            jniLibs/arm64-v8a/libnarabox_xserver.so \
+            jni-contract.json | zstd -19 -T0 -q -f -o artifacts/xserver-jni-arm64.tar.zst
+          zstd -dc artifacts/xserver-jni-arm64.tar.zst | tar -tf -
+          cd artifacts
+          sha256sum xserver-jni-arm64.tar.zst > SHA256SUMS-xserver.txt
+          cat SHA256SUMS-xserver.txt
+          sha256sum -c SHA256SUMS-xserver.txt
+
+      - name: Upload XServer JNI artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: xserver-jni-arm64
+          path: |
+            artifacts/xserver-jni-arm64.tar.zst
+            artifacts/SHA256SUMS-xserver.txt
+          retention-days: 7
+          if-no-files-found: error

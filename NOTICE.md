@@ -1,12 +1,13 @@
 # Third-Party Licenses and Upstream Source Provenance
 
-This repository (`narabox-wincompat-ci`) contains CI workflow definitions, minimal build configurations, patches, and an MIT-licensed Android SysV shared memory IPC client (`src/android_sysvshm/`) for building the ARM64 Android Bionic runtime layers of `com.narabox.wincompat`.
+This repository (`narabox-wincompat-ci`) contains CI workflow definitions, minimal build configurations, patches, an MIT-licensed Android SysV shared memory IPC client (`src/android_sysvshm/`), and an LGPL-2.1-only in-process XServer JNI native layer (`src/xserver_jni/`) derived from Winlator / PanPlay for building the ARM64 Android Bionic runtime layers of `com.narabox.wincompat`.
 
 All upstream components are built cleanly from pinned open-source revisions (40-character Git commit SHAs or SHA-256 verified release tarballs). Zero GPL-3.0 components and zero opaque binary rootfs archives are included.
 
 ## Repository-Authored Scaffolding
 
 - Workflows, configs, patches authored in this repository, and `src/android_sysvshm/`: MIT License.
+- `src/xserver_jni/` (in-process XServer JNI native library `libnarabox_xserver.so`, derived from Winlator / PanPlay): LGPL-2.1-only (see Phase 2 / Wave 3 attribution below).
 
 ## Pinned Upstream Components (Wave 1)
 
@@ -54,10 +55,19 @@ All upstream components are built cleanly from pinned open-source revisions (40-
 | bylaws llvm-mingw (Build Toolchain Only) | `https://github.com/bylaws/llvm-mingw/releases/download/20250920/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64.tar.xz` | `20250920` | `8dd8c34fc051a50c2fae86015f35057f8aae93fe1e19b34537ef1269a8b4c772` | ISC / Apache-2.0 WITH LLVM-exception |
 | Unicode ICU 68 PE DLLs (via Valve Proton) | `https://github.com/ValveSoftware/Proton` (`icu/`) | `68.2` | Commit `4e21446d57c7db2c092aa6198720b6e6e264eeee`, `x86_64` SHA-256 `5fc3a5cf3af42d96f11c59db3033401ebd9488a2807175dd1931c873ca9a3387`, `x86` SHA-256 `baca946cfcd542ef6db86193660dfd65040673ce293ee46ad9442fdd3286b640` | ICU License / Unicode-DFS-2016 |
 
+## Pinned Upstream Components (Phase 2 - In-Process XServer JNI)
+
+| Component | Upstream Repository / Source | Pinned Version / Tag | Exact 40-char Commit SHA | License |
+| :--- | :--- | :--- | :--- | :--- |
+| PanPlay In-Process XServer JNI Layer (`apps/panvk-launcher/app/src/main/cpp/winlator/{xconnector_epoll.c,sysvshared_memory.c,drawable.c,ahb.c}`) | `https://github.com/zenithblue-oss/panvk-kbase-android` | `panvk-kbase-v26.3.1` | `3c82008657f3edd44cc5fbed4c2f80f8a29c90fc` | LGPL-2.1-only |
+| Original Upstream Winlator XServer JNI Sources | `https://github.com/brunodev85/winlator` | Vendored in PanPlay (`third_party/winlator/README.md`) | `db6d7aa446b5607b48ac2ee36dc4333799ff3dc7` | LGPL-2.1-only |
+
+`src/xserver_jni/` (`xconnector_epoll.c`, `sysvshared_memory.c`, `drawable.c`, `ahb_present.c`) adapts the LGPL-2.1-only Winlator / PanPlay JNI C sources to the `com.narabox.wincompat.xserver` package namespace with hardened bounds checking, stack-local epoll event buffers, `CLOEXEC` descriptor hygiene, `memfd_create` / `ASharedMemory_create` / `/dev/ashmem` fallback, and dynamic `eglGetProcAddress` EGLImage AHardwareBuffer binding. Complete source code for `libnarabox_xserver.so` is published directly in `src/xserver_jni/` of this repository under LGPL-2.1-only.
+
 ## Linux Kernel UAPI Note
 
 Arm Mali `mali_kbase` kernel UAPI headers vendored inside `zenithblue-oss/panvk-kbase-android` remain licensed under `GPL-2.0 WITH Linux-syscall-note`. Under the Linux-syscall-note exception, userspace programs invoking kernel ioctls through those headers are not derived works of the Linux kernel.
 
 ## LGPL Corresponding Source Notice
 
-For all LGPL-2.1-or-later components (`alsa-lib`, `pcm_aaudio.c`, and `GameNative/proton-wine`) and LGPL-3.0-only components (`ntsync-android`), complete corresponding source code is available at the exact upstream repositories, revisions, and checksums listed above.
+For all LGPL-2.1-or-later components (`alsa-lib`, `pcm_aaudio.c`, and `GameNative/proton-wine`), LGPL-2.1-only components (`src/xserver_jni/` derived from Winlator / PanPlay), and LGPL-3.0-only components (`ntsync-android`), complete corresponding source code is available in this repository (`src/xserver_jni/`) and at the exact upstream repositories, revisions, and checksums listed above.

@@ -1,0 +1,302 @@
+{
+  "schema_version": 1,
+  "library_name": "narabox_xserver",
+  "soname": "libnarabox_xserver.so",
+  "abi": "arm64-v8a",
+  "min_api": 29,
+  "package": "com.narabox.wincompat.xserver",
+  "upstream_source": {
+    "repository": "github.com/zenithblue-oss/panvk-kbase-android",
+    "commit": "3c82008657f3edd44cc5fbed4c2f80f8a29c90fc",
+    "origin_project": "Winlator / PanPlay",
+    "license": "LGPL-2.1-only"
+  },
+  "methods": [
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.XConnectorEpoll",
+      "method": "createAFUnixSocket",
+      "static": false,
+      "jni_signature": "(Ljava/lang/String;)I",
+      "symbol": "Java_com_narabox_wincompat_xserver_XConnectorEpoll_createAFUnixSocket",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.XConnectorEpoll",
+      "method": "createEpollFd",
+      "static": false,
+      "jni_signature": "()I",
+      "symbol": "Java_com_narabox_wincompat_xserver_XConnectorEpoll_createEpollFd",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.XConnectorEpoll",
+      "method": "createEventFd",
+      "static": false,
+      "jni_signature": "()I",
+      "symbol": "Java_com_narabox_wincompat_xserver_XConnectorEpoll_createEventFd",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.XConnectorEpoll",
+      "method": "closeFd",
+      "static": true,
+      "jni_signature": "(I)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_XConnectorEpoll_closeFd",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.XConnectorEpoll",
+      "method": "addFdToEpoll",
+      "static": false,
+      "jni_signature": "(II)Z",
+      "symbol": "Java_com_narabox_wincompat_xserver_XConnectorEpoll_addFdToEpoll",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.XConnectorEpoll",
+      "method": "removeFdFromEpoll",
+      "static": false,
+      "jni_signature": "(II)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_XConnectorEpoll_removeFdFromEpoll",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.XConnectorEpoll",
+      "method": "doEpollIndefinitely",
+      "static": false,
+      "jni_signature": "(IIZ)Z",
+      "symbol": "Java_com_narabox_wincompat_xserver_XConnectorEpoll_doEpollIndefinitely",
+      "source": "xconnector_epoll.c",
+      "callbacks": [
+        "handleNewConnection(I)V",
+        "handleExistingConnection(I)V"
+      ]
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.XConnectorEpoll",
+      "method": "waitForSocketRead",
+      "static": false,
+      "jni_signature": "(II)Z",
+      "symbol": "Java_com_narabox_wincompat_xserver_XConnectorEpoll_waitForSocketRead",
+      "source": "xconnector_epoll.c",
+      "callbacks": [
+        "handleExistingConnection(I)V"
+      ]
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.ClientSocket",
+      "method": "read",
+      "static": false,
+      "jni_signature": "(ILjava/nio/ByteBuffer;II)I",
+      "symbol": "Java_com_narabox_wincompat_xserver_ClientSocket_read",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.ClientSocket",
+      "method": "write",
+      "static": false,
+      "jni_signature": "(ILjava/nio/ByteBuffer;I)I",
+      "symbol": "Java_com_narabox_wincompat_xserver_ClientSocket_write",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.ClientSocket",
+      "method": "recvAncillaryMsg",
+      "static": false,
+      "jni_signature": "(ILjava/nio/ByteBuffer;II)I",
+      "symbol": "Java_com_narabox_wincompat_xserver_ClientSocket_recvAncillaryMsg",
+      "source": "xconnector_epoll.c",
+      "callbacks": [
+        "addAncillaryFd(I)V"
+      ]
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.ClientSocket",
+      "method": "sendAncillaryMsg",
+      "static": false,
+      "jni_signature": "(ILjava/nio/ByteBuffer;II)I",
+      "symbol": "Java_com_narabox_wincompat_xserver_ClientSocket_sendAncillaryMsg",
+      "source": "xconnector_epoll.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.SysVSharedMemory",
+      "method": "ashmemCreateRegion",
+      "static": true,
+      "jni_signature": "(IJ)I",
+      "symbol": "Java_com_narabox_wincompat_xserver_SysVSharedMemory_ashmemCreateRegion",
+      "source": "sysvshared_memory.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.SysVSharedMemory",
+      "method": "createMemoryFd",
+      "static": true,
+      "jni_signature": "(Ljava/lang/String;I)I",
+      "symbol": "Java_com_narabox_wincompat_xserver_SysVSharedMemory_createMemoryFd",
+      "source": "sysvshared_memory.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.SysVSharedMemory",
+      "method": "mapSHMSegment",
+      "static": true,
+      "jni_signature": "(IJIZ)Ljava/nio/ByteBuffer;",
+      "symbol": "Java_com_narabox_wincompat_xserver_SysVSharedMemory_mapSHMSegment",
+      "source": "sysvshared_memory.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.SysVSharedMemory",
+      "method": "unmapSHMSegment",
+      "static": true,
+      "jni_signature": "(Ljava/nio/ByteBuffer;J)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_SysVSharedMemory_unmapSHMSegment",
+      "source": "sysvshared_memory.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "drawBitmap",
+      "static": true,
+      "jni_signature": "(SSLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_drawBitmap",
+      "source": "drawable.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "copyArea",
+      "static": true,
+      "jni_signature": "(SSSSSSSSLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_copyArea",
+      "source": "drawable.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "copyAreaOp",
+      "static": true,
+      "jni_signature": "(SSSSSSSSLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;I)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_copyAreaOp",
+      "source": "drawable.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "fillRect",
+      "static": true,
+      "jni_signature": "(SSSSISLjava/nio/ByteBuffer;)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_fillRect",
+      "source": "drawable.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "drawLine",
+      "static": true,
+      "jni_signature": "(SSSSISSLjava/nio/ByteBuffer;)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_drawLine",
+      "source": "drawable.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "drawAlphaMaskedBitmap",
+      "static": true,
+      "jni_signature": "(BBBBBBLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_drawAlphaMaskedBitmap",
+      "source": "drawable.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "fromBitmap",
+      "static": true,
+      "jni_signature": "(Landroid/graphics/Bitmap;Ljava/nio/ByteBuffer;)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_fromBitmap",
+      "source": "drawable.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "ahbAllocate",
+      "static": true,
+      "jni_signature": "(II)J",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_ahbAllocate",
+      "source": "ahb_present.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "ahbGetStride",
+      "static": true,
+      "jni_signature": "(J)I",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_ahbGetStride",
+      "source": "ahb_present.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "ahbLock",
+      "static": true,
+      "jni_signature": "(J)Ljava/nio/ByteBuffer;",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_ahbLock",
+      "source": "ahb_present.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "ahbSync",
+      "static": true,
+      "jni_signature": "(JLjava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_ahbSync",
+      "source": "ahb_present.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Drawable",
+      "method": "ahbRelease",
+      "static": true,
+      "jni_signature": "(J)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Drawable_ahbRelease",
+      "source": "ahb_present.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Pixmap",
+      "method": "toBitmap",
+      "static": true,
+      "jni_signature": "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;Landroid/graphics/Bitmap;)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Pixmap_toBitmap",
+      "source": "drawable.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Texture",
+      "method": "bindAhb",
+      "static": true,
+      "jni_signature": "(J)J",
+      "symbol": "Java_com_narabox_wincompat_xserver_Texture_bindAhb",
+      "source": "ahb_present.c",
+      "callbacks": []
+    },
+    {
+      "class_fqn": "com.narabox.wincompat.xserver.Texture",
+      "method": "destroyImage",
+      "static": true,
+      "jni_signature": "(J)V",
+      "symbol": "Java_com_narabox_wincompat_xserver_Texture_destroyImage",
+      "source": "ahb_present.c",
+      "callbacks": []
+    }
+  ]
+}
